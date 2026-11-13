@@ -18,7 +18,7 @@ This keeps the engine untouched: the TUI is a pure subscriber to the same
 event stream the REPL prints.
 
 Multi-line input uses `TextArea` so users can paste and edit freely; Enter
-submits, Shift/Ctrl/Alt+Enter inserts a newline. A CancelToken is wired to a
+submits, Shift/Ctrl/Alt+Enter or Ctrl+J inserts a newline. A CancelToken is wired to a
 Ctrl+C / Escape / stop binding so a turn can be interrupted cooperatively.
 """
 
@@ -788,7 +788,7 @@ class AgentTUI(App):
                 yield self.PromptInput(
                     "", id="prompt", classes="PromptInput", soft_wrap=True,
                     placeholder="task… (Enter submit · "
-                                "Shift/Ctrl/Alt+Enter newline)",
+                                "Shift/Ctrl/Alt+Enter or Ctrl+J newline)",
                 )
             yield self.StatusBar(id="status")
         # 50 ms timer to drain queued events from the worker thread.
@@ -1086,9 +1086,11 @@ class AgentTUI(App):
 
         ``Enter`` submits (posts :class:`AgentTUI.PromptSubmitted`) rather than
         inserting a newline; newline insertion is moved to the Mod+Enter
-        chords (``Shift``/``Ctrl``/``Alt``+``Enter``). Without this override
-        ``TextArea._on_key`` would consume bare ``Enter`` to insert a ``\\n``
-        before our app-level handler runs.
+        chords (``Shift``/``Ctrl``/``Alt``+``Enter``) and to ``Ctrl+J``
+        (Claude Code / Codex convention — terminals send LF for Ctrl+J,
+        distinct from Enter's CR, so Textual reports it as ``ctrl+j``).
+        Without this override ``TextArea._on_key`` would consume bare
+        ``Enter`` to insert a ``\\n`` before our app-level handler runs.
 
         History recall borrows readline's ergonomics: ``up`` on the first
         line walks back through previously submitted prompts (one per press,
@@ -1108,7 +1110,7 @@ class AgentTUI(App):
 
         async def _on_key(self, event: Key) -> None:  # type: ignore[override]
             key = event.key
-            if key in ("shift+enter", "ctrl+enter", "alt+enter"):
+            if key in ("shift+enter", "ctrl+enter", "alt+enter", "ctrl+j"):
                 event.prevent_default()
                 event.stop()
                 self.insert("\n")

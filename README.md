@@ -69,7 +69,7 @@ agentknit-tui --no-strict-cache-proof
 | key                  | action                          |
 | -------------------- | ------------------------------- |
 | `Enter`              | submit the prompt               |
-| `Shift/Ctrl/Alt+Enter` | insert a newline              |
+| `Shift/Ctrl/Alt+Enter`, `Ctrl+J` | insert a newline           |
 | `↑` / `↓`            | recall past prompts (same folder, shared with the REPL) |
 | `Esc` / `Ctrl+C`     | cancel the running turn (or quit when idle) |
 | `Ctrl+Shift+C`       | copy the mouse selection in the log          |

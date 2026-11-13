@@ -327,6 +327,12 @@ async def test_mod_enter_inserts_newline(monkeypatch: pytest.MonkeyPatch) -> Non
         await pilot.press("shift+enter")
         await pilot.pause()
         assert ta.text == "a\nb\n"
+        # Ctrl+J: terminals send LF (not CR like Enter), so Textual reports
+        # "ctrl+j" — the Claude Code / Codex newline chord.
+        await pilot.press("c")
+        await pilot.press("ctrl+j")
+        await pilot.pause()
+        assert ta.text == "a\nb\nc\n"
         app.exit()
 
 
