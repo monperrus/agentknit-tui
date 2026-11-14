@@ -34,6 +34,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -145,36 +146,34 @@ def _elapsed_text(elapsed: float) -> str:
     return f"{secs // 60}m{secs % 60:02d}s" if secs >= 60 else f"{secs}s"
 
 
-def _activity_text(frame: int, elapsed: float, llm_elapsed: float) -> Text:
-    """The busy line: total turn time and time spent in model inference."""
+def _activity_text(frame: int, elapsed: float, llm_elapsed: float,
+                   tool_elapsed: float) -> Text:
+    """The busy line: whole turn, current LLM call, and current tool call."""
     spin = _SPINNER_FRAMES[frame % len(_SPINNER_FRAMES)]
     return Text.assemble(
         (f"{spin} ", "bold yellow"),
         ("working…", "yellow"),
-        (f" (turn {_elapsed_text(elapsed)} · llm {_elapsed_text(llm_elapsed)})", "dim"),
+        (f" (turn {_elapsed_text(elapsed)} · llm {_elapsed_text(llm_elapsed)}"
+         f" · tool {_elapsed_text(tool_elapsed)})", "dim"),
     )
 
 
-class _TimingJournal:
-    """Observe the engine's model records without changing their persistence."""
+class _TimingSink:
+    """Forward durable records and surface only those that bracket work."""
 
-    def __init__(self, delegate: Any, on_llm_start: Callable[[], None],
-                 on_llm_stop: Callable[[], None]) -> None:
+    _RECORD_TYPES = frozenset({
+        "model_request", "model_response", "tool_start", "tool_end",
+    })
+
+    def __init__(self, delegate: Any, on_record: Callable[[dict], None]) -> None:
         self._delegate = delegate
-        self._on_llm_start = on_llm_start
-        self._on_llm_stop = on_llm_stop
+        self._on_record = on_record
 
     def append(self, record: dict) -> None:
         if self._delegate is not None:
             self._delegate.append(record)
-        # _complete brackets the provider call with these records. In a
-        # default session _persist_record sends them only to durable_sink;
-        # _journal receives recovery records, not raw model requests.
-        record_type = record.get("type")
-        if record_type == "model_request":
-            self._on_llm_start()
-        elif record_type == "model_response":
-            self._on_llm_stop()
+        if record.get("type") in self._RECORD_TYPES:
+            self._on_record(record)
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._delegate, name)
@@ -777,10 +776,18 @@ class AgentTUI(App):
         self._event_q: queue.Queue[_QueuedEvent | None] = queue.Queue()
         self._decoder = AnsiDecoder()
         self._cancel_token: CancelToken | None = None
-        # Accumulated inference time plus the start of the in-flight request.
-        # The latter is None while the agent executes tools or sits idle.
+        # Current activity, rather than a turn-wide sum. An empty label means
+        # no LLM/tool is running (startup, inter-call hooks, or turn teardown).
+        self._activity_kind = ""
+        self._activity_since: float | None = None
         self._llm_elapsed = 0.0
-        self._llm_since: float | None = None
+        self._tool_elapsed = 0.0
+        # Parallel tool dispatch sends several starts before their ends. Only
+        # the last remaining call is displayed, so a single fast end cannot
+        # incorrectly clear the clock while another tool is still running.
+        self._pending_tool_calls: list[str] = []
+        self._tool_serial = 0
+        self._timing_lock = threading.Lock()
 
         # The prompt of the turn currently running, shown in the status bar
         # so the line under the input reminds what the agent is working on.
@@ -809,9 +816,8 @@ class AgentTUI(App):
             on_event=self._on_event,
         )
         self._model_name = self._session.get("model") or schema.get("model", "agent")
-        timing_sink = _TimingJournal(
-            self._session.get("durable_sink"),
-            self._on_llm_start, self._stop_llm_clock)
+        timing_sink = _TimingSink(
+            self._session.get("durable_sink"), self._on_timing_record)
         # Raw model records bypass _journal in the default (non-durable-
         # capture) configuration; durable_sink is the public observation
         # point that sees them in either configuration.
@@ -883,13 +889,70 @@ class AgentTUI(App):
 
     # ── agentknit event subscription (runs on the worker thread) ──────────────
 
-    def _on_llm_start(self) -> None:
-        """Start timing an inference request (called on the turn thread)."""
-        now = time.monotonic()
-        if self._llm_since is None:
-            self._llm_since = now
-        # Wake the drain timer even before the provider emits its first delta.
-        self._event_q.put(_QueuedEvent("llm_start", {}))
+    def _on_timing_record(self, record: dict) -> None:
+        """Switch the current clock on the worker thread, then notify the UI.
+
+        The durable sink is called on tool worker threads too, so the state
+        transition and timestamp snapshot must be atomic. Publishing the
+        elapsed value before the queue event avoids a second, delayed clock
+        transition when the UI drains that event.
+        """
+        record_type = record.get("type")
+        with self._timing_lock:
+            now = time.monotonic()
+            self._finish_activity(now)
+            if record_type == "model_request":
+                self._llm_elapsed = 0.0
+                self._activity_kind = "llm"
+                self._activity_since = now
+            elif record_type == "tool_start":
+                self._tool_elapsed = 0.0
+                self._tool_serial += 1
+                self._pending_tool_calls.append(str(
+                    record.get("call_id") or f"call-{self._tool_serial}"))
+                self._activity_kind = "tool"
+                self._activity_since = now
+            elif record_type == "tool_end" and self._pending_tool_calls:
+                call_id = str(record.get("call_id") or "")
+                for index in range(len(self._pending_tool_calls) - 1, -1, -1):
+                    if self._pending_tool_calls[index] == call_id:
+                        del self._pending_tool_calls[index]
+                        break
+                else:
+                    self._pending_tool_calls.pop()
+                if self._pending_tool_calls:
+                    self._activity_kind = "tool"
+                    self._activity_since = now
+            llm_elapsed, tool_elapsed = self._activity_elapsed(now)
+        self._event_q.put(_QueuedEvent("timing", {
+            "llm": llm_elapsed, "tool": tool_elapsed}))
+
+    def _finish_activity(self, now: float) -> None:
+        """Close the previous activity. Caller must hold ``_timing_lock``."""
+        if self._activity_since is not None:
+            elapsed = max(0.0, now - self._activity_since)
+            if self._activity_kind == "llm":
+                self._llm_elapsed = elapsed
+            elif self._activity_kind == "tool":
+                self._tool_elapsed = elapsed
+        self._activity_kind = ""
+        self._activity_since = None
+
+    def _activity_elapsed(self, now: float) -> tuple[float, float]:
+        """Current LLM/tool readings. Caller must hold ``_timing_lock``."""
+        llm_elapsed = self._llm_elapsed
+        tool_elapsed = self._tool_elapsed
+        if self._activity_kind == "llm" and self._activity_since is not None:
+            llm_elapsed += now - self._activity_since
+        elif self._activity_kind == "tool" and self._activity_since is not None:
+            tool_elapsed += now - self._activity_since
+        return llm_elapsed, tool_elapsed
+
+    def _stop_llm_clock(self) -> None:
+        """Compatibility fallback for error/final events after failed calls."""
+        with self._timing_lock:
+            if self._activity_kind == "llm":
+                self._finish_activity(time.monotonic())
 
     def _on_event(self, event_type: str, data: dict) -> None:
         """Thread-safe sink: enqueue every event for the UI thread to drain."""
@@ -981,7 +1044,9 @@ class AgentTUI(App):
         et, data = ev.event_type, ev.data
         fmt = data.get("fmt")
 
-        if et == "llm_start":
+        if et == "timing":
+            self._llm_elapsed = float(data.get("llm", 0.0))
+            self._tool_elapsed = float(data.get("tool", 0.0))
             return
         if et in ("usage", "session_usage", "tool_call", "final_answer", "error"):
             self._stop_llm_clock()
@@ -1106,17 +1171,13 @@ class AgentTUI(App):
         if fmt:
             log.write(self._ansi(fmt))
 
-    def _stop_llm_clock(self) -> None:
-        """Account for a completed request; None when no request is active."""
-        if self._llm_since is not None:
-            self._llm_elapsed += max(0.0, time.monotonic() - self._llm_since)
-            self._llm_since = None
-
     def _content_was_streamed_this_turn(self) -> bool:
         return self._streamed_content
 
     def _end_turn_ui(self) -> None:
-        self._stop_llm_clock()
+        with self._timing_lock:
+            self._finish_activity(time.monotonic())
+            self._pending_tool_calls.clear()
         self.busy = False
         self._cancel_token = None
         self._current_task = ""
@@ -1341,8 +1402,12 @@ class AgentTUI(App):
         synchronously and must already see the running task.
         """
         self._current_task = task or "(retrying interrupted turn)"
-        self._llm_elapsed = 0.0
-        self._llm_since = None
+        with self._timing_lock:
+            self._activity_kind = ""
+            self._activity_since = None
+            self._llm_elapsed = 0.0
+            self._tool_elapsed = 0.0
+            self._pending_tool_calls.clear()
         self.busy = True
         self._content_buf = []
         self._reasoning_buf = []
@@ -1552,7 +1617,7 @@ class AgentTUI(App):
         if busy:
             self._busy_since = time.monotonic()
             self._spinner_frame = 0
-            activity.update(_activity_text(0, 0, self._llm_elapsed))
+            activity.update(_activity_text(0, 0, 0.0, 0.0))
             if timer is not None:
                 timer.resume()
         elif timer is not None:
@@ -1563,11 +1628,10 @@ class AgentTUI(App):
             return
         self._spinner_frame += 1
         now = time.monotonic()
-        llm_elapsed = self._llm_elapsed
-        if self._llm_since is not None:
-            llm_elapsed += now - self._llm_since
+        with self._timing_lock:
+            llm_elapsed, tool_elapsed = self._activity_elapsed(now)
         self.query_one("#activity", Label).update(_activity_text(
-            self._spinner_frame, now - self._busy_since, llm_elapsed))
+            self._spinner_frame, now - self._busy_since, llm_elapsed, tool_elapsed))
 
     def _watch_current_task(self) -> None:
         """`_current_task` is plain state (not reactive); refresh when set."""

@@ -111,9 +111,11 @@ The line under the prompt always shows the model, working directory, and
 total tokens in the format `<model> - <working directory> - <tokens>`.
 While a turn is running, the task the agent is working on appears below it,
 wrapped over two terminal-width lines so long prompts stay readable. The busy
-line above the prompt shows both total turn time and accumulated LLM inference
-time in the format `working… (turn <time> · llm <time>)`; the LLM clock pauses
-while tools execute.
+line above the prompt shows the total turn time, the current LLM request, and
+the current tool call in the format
+`working… (turn <time> · llm <time> · tool <time>)`. The LLM and tool clocks
+reset at each respective call; their last durations remain visible between
+calls.
 To reset the LLM context (session history, keeping the system prompt), run
 `/reset-context` in the TUI; it forwards to agentknit's `/clear` handler.
 
@@ -172,10 +174,11 @@ appended.
 - agentknit's `fmt` strings are raw `\033[…]` ANSI escapes (not Rich
   markup), so they are decoded with `rich.ansi.AnsiDecoder` for faithful
   colour/style reproduction.
-- The busy line's inference clock uses the session's `durable_sink` to
-  observe `model_request`/`model_response` boundaries. These raw model
-  records bypass `_journal` in the default persistence configuration; tool
-  execution is not included in the displayed inference time.
+- The busy line uses the session's `durable_sink` to observe
+  `model_request`/`model_response` and `tool_start`/`tool_end` boundaries.
+  Raw model records bypass `_journal` in the default persistence
+  configuration. The LLM and tool clocks are per-call, not turn sums;
+  parallel tool calls keep the tool clock running until the last one ends.
 - Multi-line input uses `TextArea`, so users can paste and edit freely.
   A `CancelToken` is wired to the cancel bindings so a turn can be
   interrupted cooperatively, exactly like Ctrl+C in the REPL.
