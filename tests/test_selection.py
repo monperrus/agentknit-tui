@@ -1,8 +1,8 @@
 """Tests for mouse text selection in the conversation log.
 
 Selection must feel like a terminal (Claude Code, Codex): drag selects a
-span, double click a word, triple click a line, ``ctrl+c`` copies what is
-selected, and none of it takes keyboard focus away from the prompt.
+span, double click a word, triple click a line, ``ctrl+shift+c`` copies what
+is selected, and none of it takes keyboard focus away from the prompt.
 """
 
 from __future__ import annotations
@@ -146,7 +146,7 @@ async def test_drag_selects_the_dragged_span(
 
 
 @pytest.mark.asyncio
-async def test_ctrl_c_copies_the_selection_instead_of_quitting(
+async def test_ctrl_shift_c_copies_the_selection_instead_of_quitting(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     app = _make_app(monkeypatch)
@@ -158,11 +158,31 @@ async def test_ctrl_c_copies_the_selection_instead_of_quitting(
         await pilot.click(log, offset=(2, 1), times=2)
         await pilot.pause()
         app._copy_selection = copied.append  # type: ignore[method-assign]
-        await pilot.press("ctrl+c")
+        await pilot.press("ctrl+shift+c")
         await pilot.pause()
         assert copied == ["alpha"]
         assert app.is_running
         app.exit()
+
+
+@pytest.mark.asyncio
+async def test_ctrl_c_with_selection_quits_instead_of_copying(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Plain Ctrl+C is cancel/quit even when a selection exists."""
+    app = _make_app(monkeypatch)
+    copied: list[str] = []
+    async with app.run_test(size=(60, 20)) as pilot:
+        await pilot.pause()
+        log = await _log_with(pilot, app, "alpha beta gamma")
+        log.screen.clear_selection()
+        await pilot.click(log, offset=(2, 1), times=2)
+        await pilot.pause()
+        app._copy_selection = copied.append  # type: ignore[method-assign]
+        await pilot.press("ctrl+c")
+        await pilot.pause()
+        assert copied == []
+        assert app.return_code == 0
 
 
 @pytest.mark.asyncio

@@ -676,7 +676,9 @@ class AgentTUI(App):
     """
 
     BINDINGS = [
-        Binding("ctrl+c,ctrl+shift+c", "cancel_or_quit", "Cancel / Quit",
+        Binding("ctrl+c", "cancel_or_quit", "Cancel / Quit",
+                priority=True, show=False),
+        Binding("ctrl+shift+c", "copy_selection", "Copy selection",
                 priority=True, show=False),
         Binding("escape", "maybe_cancel", "Cancel turn",
                 priority=True, show=False),
@@ -1142,17 +1144,12 @@ class AgentTUI(App):
             await super()._on_key(event)
 
         def action_copy(self) -> None:
-            """Copy selection to clipboard via the app's OSC 52 path.
+            """Leave plain Ctrl+C to the app's cancel/quit binding.
 
-            TextArea's built-in ``ctrl+c`` binding calls
-            ``app.copy_to_clipboard`` directly, which skips the platform
-            clipboard-tool fallback. Route it through ``_copy_selection`` so
-            Ctrl+C and Ctrl+Shift+C behave identically.
+            TextArea binds ``ctrl+c`` to copy by default. The app uses only
+            Ctrl+Shift+C for copying, including from the prompt.
             """
-            selected_text = self.selected_text
-            if selected_text:
-                self.app._copy_selection(selected_text)  # type: ignore[attr-defined]
-                self.screen.clear_selection()
+            return
 
         # ── history navigation ────────────────────────────────────────────────
 
@@ -1202,26 +1199,6 @@ class AgentTUI(App):
             return
         # no-op: reserved for future input-length mirroring in the status bar.
         return
-
-    def on_key(self, event: Key) -> None:
-        # Key handling for the prompt lives on PromptInput itself (it must
-        # override TextArea._on_key, which consumes bare Enter before app-level
-        # handlers run). Here we handle the global Ctrl+Shift+C copy chord so
-        # the OSC 52 escape is emitted even when a child widget (TextArea)
-        # would swallow the raw key before our app-level binding fires.
-        if event.key == "ctrl+shift+c":
-            focused = self.focused
-            text: str | None = None
-            if isinstance(focused, TextArea) and focused.selected_text:
-                text = focused.selected_text
-            else:
-                text = self._selected_text()
-            if text:
-                self._copy_selection(text)
-                self.screen.clear_selection()
-                event.prevent_default()
-                event.stop()
-            return
 
     def _handle_prompt_submitted(self, text: str) -> None:
         text = text.strip()
@@ -1349,25 +1326,22 @@ class AgentTUI(App):
                     continue  # try the next tool / keep OSC 52 only
                 return
 
-    def action_cancel_or_quit(self) -> None:
-        # If the user has a text selection active — in the conversation log
-        # *or in the focused prompt* — the copy chord should copy it rather
-        # than quit/cancel. Textual's built-in copy lives on a non-priority
-        # binding that our priority binding shadows, so we re-route here.
-        #
-        # The prompt comes first: a TextArea tracks its selection in its own
-        # `selection` reactive and never registers it in screen.selections
-        # (it clears screen selections on every cursor move), so
-        # `_selected_text` cannot see it.
+    def action_copy_selection(self) -> None:
+        """Copy the prompt or conversation selection on Ctrl+Shift+C."""
+        # A TextArea tracks its selection in its own `selection` reactive and
+        # never registers it in screen.selections (it clears screen selections
+        # on every cursor move), so `_selected_text` cannot see the prompt.
         focused = self.focused
         if isinstance(focused, TextArea) and focused.selected_text:
             self._copy_selection(focused.selected_text)
+            self.screen.clear_selection()
             return
         selected = self._selected_text()
         if selected:
             self._copy_selection(selected)
             self.screen.clear_selection()
-            return
+
+    def action_cancel_or_quit(self) -> None:
         if self.busy:
             self.action_maybe_cancel()
         else:
@@ -1554,8 +1528,8 @@ class AgentTUI(App):
         :class:`SelectableRichLog`), which extracts the span from the stored
         strips. Any widget in the screen may hold a selection (e.g. the
         prompt's own TextArea), so consult all of them, but only copy from
-        selectable-text widgets — a TextArea copies itself via its own
-        Ctrl+C binding before this fallback runs.
+        selectable-text widgets — the prompt's TextArea selection is handled
+        separately by :meth:`action_copy_selection`.
         """
         screen = self.screen
         if not screen.selections:

@@ -638,10 +638,10 @@ async def test_rate_limit_wait_is_shown_in_conversation(
 
 
 @pytest.mark.asyncio
-async def test_ctrl_c_copies_selection_instead_of_quitting(
+async def test_ctrl_shift_c_copies_selection_instead_of_quitting(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Ctrl+C with an active text selection must copy, not exit the app."""
+    """Ctrl+Shift+C with an active text selection must copy, not exit."""
     from textual.selection import Selection
 
     from agentknit_tui.app import AgentTUI
@@ -685,8 +685,8 @@ async def test_drag_select_yields_character_range_and_copies(
 
     The log subclass tags strips with offset metadata, so the compositor can
     map the drag to character offsets: the selection must be a real range
-    (not SELECT_ALL), must highlight while dragging, and Ctrl+C must copy
-    exactly the dragged span.
+    (not SELECT_ALL), must highlight while dragging, and Ctrl+Shift+C must
+    copy exactly the dragged span.
     """
     from textual import events
     from textual.selection import Selection
@@ -746,10 +746,10 @@ async def test_drag_select_yields_character_range_and_copies(
 
 
 @pytest.mark.asyncio
-async def test_ctrl_c_copies_selection_from_the_prompt(
+async def test_ctrl_shift_c_copies_selection_from_the_prompt(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Ctrl+C with text selected in the prompt copies it, not quit/cancel.
+    """Ctrl+Shift+C with text selected in the prompt copies it, not quit/cancel.
 
     A TextArea keeps its selection in its own reactive and never registers
     it in screen.selections (its cursor watcher even clears screen
@@ -772,11 +772,39 @@ async def test_ctrl_c_copies_selection_from_the_prompt(
         await pilot.pause()
         assert prompt.selected_text == "select me pl"
         assert not app.screen.selections  # TextArea selections aren't there
-        await pilot.press("ctrl+c")
+        await pilot.press("ctrl+shift+c")
         await pilot.pause()
         assert app.clipboard == "select me pl"
         assert app.is_running  # copied, not quit
         app.exit()
+
+
+@pytest.mark.asyncio
+async def test_ctrl_c_with_prompt_selection_quits_instead_of_copying(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Plain Ctrl+C must not invoke TextArea's built-in copy binding."""
+    from agentknit_tui.app import AgentTUI
+
+    _patch_no_network(monkeypatch)
+    app = AgentTUI(_make_schema(), non_interactive=True)
+
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        prompt = app.query_one("#prompt")
+        prompt.load_text("select me please")
+        prompt.cursor_location = (0, 0)
+        await pilot.pause()
+        for _ in range(12):
+            await pilot.press("shift+right")
+        await pilot.pause()
+        assert prompt.selected_text == "select me pl"
+        copied: list[str] = []
+        app._copy_selection = copied.append  # type: ignore[method-assign]
+        await pilot.press("ctrl+c")
+        await pilot.pause()
+        assert copied == []
+        assert app.return_code == 0
 
 
 @pytest.mark.asyncio
@@ -785,8 +813,8 @@ async def test_ctrl_shift_c_emits_osc52(
 ) -> None:
     """Ctrl+Shift+C with a selection writes an OSC 52 escape to the driver.
 
-    The copy chord is routed through the app's ``on_key`` handler (not the
-    TextArea widget binding), so it must always emit OSC 52 via
+    The copy chord is routed through the app's ``action_copy_selection``
+    binding, so it must always emit OSC 52 via
     ``App.copy_to_clipboard`` — this is the only clipboard channel that
     works on terminals without xclip/xsel/wl-copy.
     """
@@ -836,9 +864,9 @@ async def test_ctrl_shift_c_in_prompt_emits_osc52(
 ) -> None:
     """Ctrl+Shift+C in the prompt TextArea also emits OSC 52.
 
-    TextArea's built-in ``ctrl+c`` binding calls ``app.copy_to_clipboard``
-    directly; the app's ``on_key`` handler must intercept the chord so the
-    OSC 52 escape is emitted even when the prompt holds the selection.
+    TextArea's own bindings do not handle this chord; the app's copy action
+    must consult the focused prompt so the OSC 52 escape is emitted even when
+    the prompt holds the selection.
     """
     from agentknit_tui.app import AgentTUI
 

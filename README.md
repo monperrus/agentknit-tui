@@ -85,8 +85,8 @@ away.
 ### Mouse
 
 - **Drag** over the conversation log selects text in place (highlighted as
-  you drag); `Ctrl+Shift+C` then copies the selection (plain `Ctrl+C` also
-  works when your terminal delivers it). `Esc` clears the selection.
+  you drag); `Ctrl+Shift+C` then copies the selection. Plain `Ctrl+C` always
+  cancels the running turn or quits when idle. `Esc` clears the selection.
 - Paste into the prompt with the terminal's own paste (`Ctrl+Shift+V`,
   `Shift+Insert`, or middle-click) — `Ctrl+V` inside the TUI only reads
   text copied *within* the TUI.
