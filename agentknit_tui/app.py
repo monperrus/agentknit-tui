@@ -1869,8 +1869,9 @@ class AgentTUI(App):
         message's original time, not the replay's).
         """
         stamp = stamp if stamp is not None else datetime.now().strftime("%H:%M")
-        stamp = f" {stamp}" if stamp else ""
-        label = f"you (side question){stamp}\n" if side else f"you{stamp}\n"
+        prefix = f"{stamp} " if stamp else ""
+        role = "you (side question)" if side else "you"
+        label = f"{prefix}{role}\n"
         return Group(
             Rule(style="dim green"),
             Text.assemble((label, "bold green"), (text, "")),

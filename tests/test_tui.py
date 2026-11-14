@@ -272,7 +272,7 @@ async def test_resume_replays_previous_messages(
         assert "exec_shell" in text and "1 passed" in text
         assert "All green — done." in text
         # …with the original message times, not the replay's.
-        assert "you 09:00" in text
+        assert "09:00 you" in text
         # …and without the model-facing envelope or the system prompt.
         assert "session_time" not in text
         assert "terse agent" not in text

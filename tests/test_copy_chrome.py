@@ -55,8 +55,8 @@ def test_plain_lines_pass_through_untouched() -> None:
 
 
 def test_prompt_rules_are_dropped() -> None:
-    lines = ["─" * 40, "you 14:03", "hello", "─" * 40]
-    assert _clean_selection_lines(lines) == "you 14:03\nhello"
+    lines = ["─" * 40, "14:03 you", "hello", "─" * 40]
+    assert _clean_selection_lines(lines) == "14:03 you\nhello"
 
 
 def test_user_prompt_is_dated_and_framed() -> None:
@@ -70,8 +70,19 @@ def test_user_prompt_is_dated_and_framed() -> None:
     con.print(AgentTUI._render_user(object.__new__(AgentTUI), "hello"))
     rows = con.export_text().splitlines()
     assert set(rows[0]) == {"─"} and set(rows[-1]) == {"─"}
-    assert re.fullmatch(r"you \d\d:\d\d", rows[1])
+    assert re.fullmatch(r"\d\d:\d\d you", rows[1])
     assert rows[2] == "hello"
+
+
+def test_side_question_label_keeps_timestamp_first() -> None:
+    from rich.console import Console
+
+    from agentknit_tui.app import AgentTUI
+
+    con = Console(width=50, file=open("/dev/null", "w"), record=True)
+    con.print(AgentTUI._render_user(
+        object.__new__(AgentTUI), "status?", side=True, stamp="08:05"))
+    assert con.export_text().splitlines()[1] == "08:05 you (side question)"
 
 
 def test_degenerate_inputs() -> None:
