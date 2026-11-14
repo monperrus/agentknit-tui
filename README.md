@@ -172,6 +172,10 @@ appended.
 - agentknit's `fmt` strings are raw `\033[…]` ANSI escapes (not Rich
   markup), so they are decoded with `rich.ansi.AnsiDecoder` for faithful
   colour/style reproduction.
+- The busy line's inference clock uses the session's `durable_sink` to
+  observe `model_request`/`model_response` boundaries. These raw model
+  records bypass `_journal` in the default persistence configuration; tool
+  execution is not included in the displayed inference time.
 - Multi-line input uses `TextArea`, so users can paste and edit freely.
   A `CancelToken` is wired to the cancel bindings so a turn can be
   interrupted cooperatively, exactly like Ctrl+C in the REPL.

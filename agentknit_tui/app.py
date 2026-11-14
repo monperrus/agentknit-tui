@@ -156,18 +156,25 @@ def _activity_text(frame: int, elapsed: float, llm_elapsed: float) -> Text:
 
 
 class _TimingJournal:
-    """Observe model-request boundaries without changing journal persistence."""
+    """Observe the engine's model records without changing their persistence."""
 
-    def __init__(self, delegate: Any, on_llm_start: Callable[[], None]) -> None:
+    def __init__(self, delegate: Any, on_llm_start: Callable[[], None],
+                 on_llm_stop: Callable[[], None]) -> None:
         self._delegate = delegate
         self._on_llm_start = on_llm_start
+        self._on_llm_stop = on_llm_stop
 
     def append(self, record: dict) -> None:
-        self._delegate.append(record)
-        # _complete persists this immediately before calling the provider.
-        # Response completion is signalled by usage/tool_call/final_answer.
-        if record.get("type") == "model_request":
+        if self._delegate is not None:
+            self._delegate.append(record)
+        # _complete brackets the provider call with these records. In a
+        # default session _persist_record sends them only to durable_sink;
+        # _journal receives recovery records, not raw model requests.
+        record_type = record.get("type")
+        if record_type == "model_request":
             self._on_llm_start()
+        elif record_type == "model_response":
+            self._on_llm_stop()
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._delegate, name)
@@ -802,9 +809,13 @@ class AgentTUI(App):
             on_event=self._on_event,
         )
         self._model_name = self._session.get("model") or schema.get("model", "agent")
-        journal = self._session.get("_journal")
-        if journal is not None:
-            self._session["_journal"] = _TimingJournal(journal, self._on_llm_start)
+        timing_sink = _TimingJournal(
+            self._session.get("durable_sink"),
+            self._on_llm_start, self._stop_llm_clock)
+        # Raw model records bypass _journal in the default (non-durable-
+        # capture) configuration; durable_sink is the public observation
+        # point that sees them in either configuration.
+        self._session["durable_sink"] = timing_sink
 
     # ── lifecycle ─────────────────────────────────────────────────────────────
 
