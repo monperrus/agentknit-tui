@@ -914,6 +914,55 @@ async def test_ctrl_c_without_selection_cancels_or_quits(
 
 
 @pytest.mark.asyncio
+async def test_second_ctrl_c_force_quits_a_stuck_turn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stuck socket cannot observe the token; the second Ctrl+C exits."""
+    from agentknit import CancelToken
+
+    from agentknit_tui.app import AgentTUI
+
+    _patch_no_network(monkeypatch)
+    app = AgentTUI(_make_schema(), non_interactive=True)
+
+    async with app.run_test(size=(100, 30)) as pilot:
+        app.busy = True
+        app._cancel_token = CancelToken()
+        await pilot.press("ctrl+c")
+        await pilot.pause()
+        assert app._cancel_token.cancelled
+        assert app.is_running
+        await pilot.press("ctrl+c")
+        await pilot.pause()
+        assert app.return_code == 0
+
+
+@pytest.mark.asyncio
+async def test_ctrl_d_quits_even_while_busy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ctrl+D is an unconditional escape hatch, not TextArea delete-right."""
+    from agentknit import CancelToken
+
+    from agentknit_tui.app import AgentTUI
+
+    _patch_no_network(monkeypatch)
+    app = AgentTUI(_make_schema(), non_interactive=True)
+
+    async with app.run_test(size=(100, 30)) as pilot:
+        app.busy = True
+        app._cancel_token = CancelToken()
+        prompt = app.query_one("#prompt")
+        prompt.load_text("keep this text")
+        # No turn sentinel arrives: Ctrl+D must not wait for a stuck request,
+        # unlike Ctrl+C's cooperative cancellation.
+        await pilot.press("ctrl+d")
+        await pilot.pause()
+        assert app.return_code == 0
+        assert prompt.text == "keep this text"
+        assert app._cancel_token is not None
+        assert not app._cancel_token.cancelled
+
+
+@pytest.mark.asyncio
 async def test_paste_into_prompt(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

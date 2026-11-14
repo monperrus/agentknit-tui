@@ -699,6 +699,7 @@ class AgentTUI(App):
     BINDINGS = [
         Binding("ctrl+c", "cancel_or_quit", "Cancel / Quit",
                 priority=True, show=False),
+        Binding("ctrl+d", "quit", "Quit", priority=True, show=False),
         Binding("ctrl+shift+c", "copy_selection", "Copy selection",
                 priority=True, show=False),
         Binding("escape", "maybe_cancel", "Cancel turn",
@@ -892,10 +893,6 @@ class AgentTUI(App):
         post, a supervisor); agentknit records it and heads the message.
         """
         self._cancel_token = CancelToken()
-        # Pause the global signal-based SIGINT handler while a turn runs in
-        # a thread: it kills subprocesses directly and would race with the
-        # textual event loop. We rely on the CancelToken instead.
-        prev_sigint = _steal_sigint()
         extra: dict[str, Any] = (
             {"sender": sender} if sender and _RUN_TURN_TAKES_SENDER else {})
         try:
@@ -924,8 +921,8 @@ class AgentTUI(App):
                 with contextlib.suppress(Exception):
                     _ak_core._save_messages_snapshot(self._session)
         finally:
-            _restore_sigint(prev_sigint)
-            self._cancel_token = None
+            # Keep the token until _end_turn_ui clears busy. Clearing it here
+            # creates a window where Ctrl+C sees busy=True but cannot cancel.
             self._event_q.put(None)  # sentinel: turn finished
 
     @work(thread=True, group="side")
@@ -1110,6 +1107,7 @@ class AgentTUI(App):
     def _end_turn_ui(self) -> None:
         self._stop_llm_clock()
         self.busy = False
+        self._cancel_token = None
         self._current_task = ""
         self._streamed_content = False
         self._watch_current_task()
@@ -1392,10 +1390,15 @@ class AgentTUI(App):
             self.screen.clear_selection()
 
     def action_cancel_or_quit(self) -> None:
-        if self.busy:
-            self.action_maybe_cancel()
-        else:
+        if not self.busy:
             self.exit()
+            return
+        # Cancellation is cooperative and cannot interrupt a socket read. If
+        # that read never returns, a second Ctrl+C is the forced escape hatch.
+        if self._cancel_token is None or self._cancel_token.cancelled:
+            self.exit()
+        else:
+            self.action_maybe_cancel()
 
     def on_unmount(self) -> None:
         """Teardown mirrored from the REPL's `_repl_teardown`.
@@ -2083,37 +2086,6 @@ def _capture_slash(registry: Any, line: str, session: dict, client: Any,
     if not handled:
         return None
     return buf.getvalue().rstrip()
-
-
-# ── SIGINT management ─────────────────────────────────────────────────────────
-
-
-def _steal_sigint() -> Any:
-    """Temporarily reset SIGINT to default while a turn runs in a thread.
-
-    agentknit installs a module-level handler that kills the active tool
-    subprocess on SIGINT. That handler is meant for the foreground REPL;
-    inside Textual's worker thread we drive cancellation via CancelToken
-    instead, so we neutralise it for the turn's duration.
-    """
-    import signal
-
-    try:
-        return signal.signal(signal.SIGINT, signal.SIG_DFL)
-    except (ValueError, OSError):
-        # Not in the main thread (Textual workers) — nothing to reset.
-        return None
-
-
-def _restore_sigint(prev: Any) -> None:
-    import signal
-
-    if prev is None:
-        return
-    try:
-        signal.signal(signal.SIGINT, prev)
-    except (ValueError, OSError):
-        pass
 
 
 # ── convenience CLI plumbing exported for the entry point ─────────────────────

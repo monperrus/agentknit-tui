@@ -71,7 +71,8 @@ agentknit-tui --no-strict-cache-proof
 | `Enter`              | submit the prompt               |
 | `Shift/Ctrl/Alt+Enter`, `Ctrl+J` | insert a newline           |
 | `↑` / `↓`            | recall past prompts (same folder, shared with the REPL) |
-| `Esc` / `Ctrl+C`     | cancel the running turn (or quit when idle) |
+| `Esc` / `Ctrl+C`     | cancel the running turn; second `Ctrl+C` force-quits if it is stuck |
+| `Ctrl+C` / `Ctrl+D`  | quit when idle; `Ctrl+D` also quits immediately while busy |
 | `Ctrl+Shift+C`       | copy the mouse selection in the log          |
 | `Ctrl+L`             | clear the on-screen conversation log only |
 
@@ -185,10 +186,9 @@ appended.
   appended to the session log, and — after Textual restores the plain
   console — the same dim `Resume: …` line the REPL prints is echoed so the
   session can be continued with `--session <id>`.
-- agentknit installs a module-level SIGINT handler (meant for the
-  foreground REPL) that kills the active tool subprocess. The TUI
-  neutralises it for each turn's duration and drives cancellation through
-  the `CancelToken` instead.
+- The TUI drives cancellation through the `CancelToken`. A second `Ctrl+C`
+  force-quits when a blocked request cannot observe cancellation; `Ctrl+D`
+  always quits immediately, independent of cooperative turn cancellation.
 
 ## License
 
