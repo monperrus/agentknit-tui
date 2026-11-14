@@ -109,7 +109,10 @@ still reports the session's full totals.
 The line under the prompt always shows the model, working directory, and
 total tokens in the format `<model> - <working directory> - <tokens>`.
 While a turn is running, the task the agent is working on appears below it,
-wrapped over two terminal-width lines so long prompts stay readable.
+wrapped over two terminal-width lines so long prompts stay readable. The busy
+line above the prompt shows both total turn time and accumulated LLM inference
+time in the format `working… (turn <time> · llm <time>)`; the LLM clock pauses
+while tools execute.
 To reset the LLM context (session history, keeping the system prompt), run
 `/reset-context` in the TUI; it forwards to agentknit's `/clear` handler.
 
