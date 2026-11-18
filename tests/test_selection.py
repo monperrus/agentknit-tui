@@ -146,7 +146,7 @@ async def test_drag_selects_the_dragged_span(
 
 
 @pytest.mark.asyncio
-async def test_ctrl_shift_c_copies_the_selection_instead_of_quitting(
+async def test_f6_copies_the_selection_instead_of_quitting(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     app = _make_app(monkeypatch)
@@ -158,7 +158,7 @@ async def test_ctrl_shift_c_copies_the_selection_instead_of_quitting(
         await pilot.click(log, offset=(2, 1), times=2)
         await pilot.pause()
         app._copy_selection = copied.append  # type: ignore[method-assign]
-        await pilot.press("ctrl+shift+c")
+        await pilot.press("f6")
         await pilot.pause()
         assert copied == ["alpha"]
         assert app.is_running
