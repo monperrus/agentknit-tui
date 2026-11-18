@@ -75,7 +75,7 @@ agentknit-tui --no-strict-cache-proof
 | `Ctrl+C` / `Ctrl+D`  | quit when idle; `Ctrl+D` also quits immediately while busy |
 | `Ctrl+Shift+C`       | copy the mouse selection in the log          |
 | `F6`                 | copy the selection (also works when the terminal captures `Ctrl+Shift+C`) |
-| `Ctrl+\`             | copy the selection                          |
+| `Ctrl+G`             | copy the selection                          |
 | `Ctrl+L`             | clear the on-screen conversation log only |
 
 While reading: scrolling up (mouse wheel, or `PageUp` with the prompt
@@ -88,7 +88,7 @@ away.
 ### Mouse
 
 - **Drag** over the conversation log selects text in place (highlighted as
-  you drag); `Ctrl+\`, `F6` or `Ctrl+Shift+C` copies the selection. Plain `Ctrl+C` always
+  you drag); `Ctrl+G`, `F6` or `Ctrl+Shift+C` copies the selection. Plain `Ctrl+C` always
   cancels the running turn or quits when idle. `Esc` clears the selection.
 - Paste into the prompt with the terminal's own paste (`Ctrl+Shift+V`,
   `Shift+Insert`, or middle-click) — `Ctrl+V` inside the TUI only reads

@@ -166,7 +166,7 @@ async def test_f6_copies_the_selection_instead_of_quitting(
 
 
 @pytest.mark.asyncio
-async def test_ctrl_backslash_copies_selection(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_ctrl_g_copies_selection(monkeypatch: pytest.MonkeyPatch) -> None:
     app = _make_app(monkeypatch)
     copied: list[str] = []
     async with app.run_test(size=(60, 20)) as pilot:
@@ -175,7 +175,7 @@ async def test_ctrl_backslash_copies_selection(monkeypatch: pytest.MonkeyPatch) 
         await pilot.click(log, offset=(2, 1), times=2)
         await pilot.pause()
         app._copy_selection = copied.append  # type: ignore[method-assign]
-        await pilot.press("ctrl+backslash")
+        await pilot.press("ctrl+g")
         await pilot.pause()
         assert copied == ["alpha"]
         app.exit()
