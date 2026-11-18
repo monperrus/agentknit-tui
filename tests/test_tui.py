@@ -373,10 +373,11 @@ async def test_usage_goes_to_status_bar_not_log(
         await pilot.pause()
         app._event_q.put(_QueuedEvent("usage", {
             "prompt": 1200, "completion": 300, "total": 1500,
-            "cached": 800, "fmt": "\033[35m[tokens] prompt 1,200\033[0m",
+            "cached": 800, "reasoning": 42,
+            "fmt": "\033[35m[tokens] prompt 1,200\033[0m",
         }))
         app._event_q.put(_QueuedEvent("session_usage", {
-            "prompt": 1200, "completion": 300, "cached": 800,
+            "prompt": 1200, "completion": 300, "cached": 800, "reasoning": 84,
             "fmt": "\033[35m[session tokens] prompt 1,200\033[0m",
         }))
         app._event_q.put(None)
@@ -394,6 +395,7 @@ async def test_usage_goes_to_status_bar_not_log(
         assert "1,500" in status_plain
         assert "800" in status_plain
         assert "cached" in status_plain
+        assert "84 reasoning" in status_plain
         app.exit()
 
 

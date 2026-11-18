@@ -730,6 +730,7 @@ class AgentTUI(App):
     prompt_tokens: reactive[int] = reactive(0, layout=False)
     completion_tokens: reactive[int] = reactive(0, layout=False)
     cached_tokens: reactive[int] = reactive(0, layout=False)
+    reasoning_tokens: reactive[int] = reactive(0, layout=False)
     compactions: reactive[int] = reactive(0, layout=False)
     # Prefix-cache warmth mirror: TTL (s) and seconds left until the cache
     # entry is expected to expire (negative → already expired).  `_warm`
@@ -1061,7 +1062,8 @@ class AgentTUI(App):
         if et in ("usage", "session_usage"):
             for k, attr in (("prompt", "prompt_tokens"),
                             ("completion", "completion_tokens"),
-                            ("cached", "cached_tokens")):
+                            ("cached", "cached_tokens"),
+                            ("reasoning", "reasoning_tokens")):
                 if k in data:
                     setattr(self, attr, int(data[k] or 0))
             if data.get("cache_ttl") is not None:
@@ -1595,6 +1597,7 @@ class AgentTUI(App):
         self.prompt_tokens = 0
         self.completion_tokens = 0
         self.cached_tokens = 0
+        self.reasoning_tokens = 0
         self.compactions = 0
 
     # ── status bar / watchers ─────────────────────────────────────────────────
@@ -1688,6 +1691,8 @@ class AgentTUI(App):
         if self.cached_tokens:
             pct = self.cached_tokens / total * 100 if total else 0
             parts.append(Text(f" ({self.cached_tokens:,} cached, {pct:.1f}%)", style="cyan"))
+        if self.reasoning_tokens:
+            parts.append(Text(f" ({self.reasoning_tokens:,} reasoning)", style="cyan"))
         if self.compactions:
             parts.append(Text(f" {self.compactions} comp.", style="cyan"))
         warmth = _cache_warmth_text(self.cache_ttl, self.cache_expires_in)
@@ -1757,6 +1762,9 @@ class AgentTUI(App):
         self._refresh_status()
 
     def watch_cached_tokens(self, value: int) -> None:
+        self._refresh_status()
+
+    def watch_reasoning_tokens(self, value: int) -> None:
         self._refresh_status()
 
     def watch_compactions(self, value: int) -> None:
