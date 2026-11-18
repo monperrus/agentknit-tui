@@ -710,6 +710,8 @@ class AgentTUI(App):
                 priority=True, show=False),
         Binding("f6", "copy_selection", "Copy selection",
                 priority=True, show=False),
+        Binding("ctrl+backslash", "copy_selection", "Copy selection",
+                priority=True, show=False),
         Binding("escape", "maybe_cancel", "Cancel turn",
                 priority=True, show=False),
         Binding("ctrl+l", "clear_log", "Clear log", show=False),
