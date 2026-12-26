@@ -20,8 +20,9 @@ def _make_schema() -> dict:
 def _patch_no_network(monkeypatch: pytest.MonkeyPatch) -> None:
     """Neutralise the environment and the network for resume-hint checks.
 
-    ``AGENTKNIT_RESUME_COMMAND`` (exported by Martin's shell for wrapper
-    scripts) would override the program under test, so scrub it.
+    ``AGENTKNIT_RESUME_COMMAND`` is exported by a wrapper's shell. The
+    engine no longer reads it, but an older one still does and would then
+    name the wrapper instead of the program under test, so scrub it.
     """
     import agentknit_tui.app as appmod
 
@@ -63,16 +64,24 @@ def test_resume_command_omits_model_for_wrapper_scripts(
     assert app._resume_command() == (f"/home/martin/bin/agent-glm-5.2.py --session {session_id}")
 
 
-def test_resume_command_honours_env_override(
+def test_resume_command_ignores_a_resume_variable_in_the_shell(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Known-negative: no environment variable overrides the program.
+
+    A variable inherited from the shell (a wrapper's export, a test
+    runner) used to replace the program under test; the command is the
+    program that runs, whatever the environment holds.
+    """
     from agentknit_tui.app import AgentTUI
 
     _patch_no_network(monkeypatch)
-    monkeypatch.setenv("AGENTKNIT_RESUME_COMMAND", "agentknit-tui glm-5.2")
+    monkeypatch.setattr(sys, "argv", ["/usr/local/bin/agentknit-tui"])
+    monkeypatch.setenv("AGENTKNIT_RESUME_COMMAND", "/opt/bin/other-agent")
+
     app = AgentTUI(_make_schema(), non_interactive=True)
     session_id = app._session["session_id"]
-    assert app._resume_command() == f"agentknit-tui glm-5.2 --session {session_id}"
+    assert app._resume_command() == f"/usr/local/bin/agentknit-tui fake-1 --session {session_id}"
 
 
 def test_resume_command_defaults_when_argv_is_unusable(

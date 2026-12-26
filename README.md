@@ -162,8 +162,9 @@ exactly like the end of the agentknit REPL:
 Resume: agentknit-tui glm-5.2 --session <session-id>
 ```
 
-Set `AGENTKNIT_RESUME_COMMAND` to override the program prefix (wrappers
-embedding the model already do this); the `--session <id>` suffix is always
+The command names the program that was launched: `agentknit-tui` when run
+as the entry point, the wrapper script when a wrapper embeds the TUI. No
+environment variable overrides it; the `--session <id>` suffix is always
 appended.
 
 ## Design notes

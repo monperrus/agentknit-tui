@@ -1498,11 +1498,10 @@ class AgentTUI(App):
     def _resume_command(self) -> str:
         """The command that resumes this session, like the REPL's hint.
 
-        Reuses agentknit's ``_build_resume_cmd`` so the
-        ``AGENTKNIT_RESUME_COMMAND`` override keeps working. The model
-        argument is included only when we were launched as the
-        ``agentknit-tui`` entry point (which takes one); wrapper scripts
-        embed the model already.
+        Reuses agentknit's ``_build_resume_cmd`` with the program that was
+        launched. The model argument is included only when we were launched
+        as the ``agentknit-tui`` entry point (which takes one); wrapper
+        scripts embed the model already.
         """
         program = sys.argv[0] if sys.argv else ""
         if not program or program in ("-", ""):
