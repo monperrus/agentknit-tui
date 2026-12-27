@@ -162,6 +162,14 @@ _PASSTHROUGH_EVENTS = {
 _REPLAY_CAP = 4000
 _REPLAY_TAIL_MSG = "… earlier history in session log"
 
+# The context window the TUI assumes when the model spec names none: the
+# budget the model is told about, and the denominator of the status bar's
+# context fill.  agentknit's own fallback is its compaction trigger
+# (100,000 tokens), which is a conservative floor for unknown endpoints,
+# not a window.  A spec's `context_window` or `token_awareness_budget_tokens`
+# wins over this; the compaction trigger is left alone.
+_DEFAULT_CONTEXT_WINDOW = 400_000
+
 # Executable names that take the model as a positional argument, so the
 # resume command must repeat it. Anything else (a wrapper script embedding
 # the model) resumes with just `--session <id>`.
@@ -2432,6 +2440,8 @@ def build_schema_from_argv(argv: list[str]) -> tuple[dict, dict]:
     if not inference_db and endpoint.startswith("https://api.z.ai"):
         schema.setdefault("keyring_service", "z.ai")
         schema.setdefault("keyring_username", "api_key")
+    # A spec that names no context window gets the TUI's default one.
+    schema.setdefault("context_window", _DEFAULT_CONTEXT_WINDOW)
 
     _home = os.path.expanduser("~")
     _cwd = os.getcwd()

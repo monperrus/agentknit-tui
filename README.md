@@ -118,7 +118,9 @@ the context as the model last saw it, as a percentage of the context window
 (``2% of context``). The percentage is the context used over the maximum
 context, not the share of cached tokens. It is hidden until the first LLM
 call, after a compaction until the next call, and when the window is
-unknown.
+unknown. The window is the spec's `context_window` or
+`token_awareness_budget_tokens`; a spec that names neither gets a default
+of 400,000 tokens.
 While a turn is running, the task the agent is working on appears below it,
 wrapped over two terminal-width lines so long prompts stay readable. The busy
 line above the prompt shows the total turn time, the current LLM request, and
