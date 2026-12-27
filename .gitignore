@@ -10,3 +10,4 @@ shot*.png
 *.png
 .coverage
 dist/
+uv.lock
