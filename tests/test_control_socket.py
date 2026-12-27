@@ -48,6 +48,14 @@ def _request(path: Path, payload: dict[str, Any]) -> dict[str, Any]:
     return reply
 
 
+def _require_protocol_v1() -> None:
+    """Skip when the installed agentknit predates ids, cancel, result and the version field."""
+    import agentknit._control as control
+
+    if getattr(control, "PROTOCOL_VERSION", None) is None:
+        pytest.skip("this agentknit predates control protocol version 1")
+
+
 def _socket_path(app: Any) -> Path:
     assert app._session.get("control_socket_enabled") is True
     return Path(app._session["control_socket_path"])
@@ -151,7 +159,8 @@ async def test_control_message_runs_as_a_turn_while_idle(
     app = AgentTUI(_make_schema(), non_interactive=True, session_dir=tmp_path)
     async with app.run_test(size=(100, 30)) as pilot:
         await pilot.pause()
-        assert _request(_socket_path(app), {"cmd": "send", "message": "it is time"}) == {"ok": True}
+        sent = _request(_socket_path(app), {"cmd": "send", "message": "it is time"})
+        assert sent["ok"] is True
         assert await _turns(app, 1) == ["it is time"]
         assert "it is time" in _log_text(app)
         app.exit()
@@ -188,7 +197,7 @@ async def test_control_message_waits_for_the_running_turn(
         await pilot.pause()
         app._begin_turn("first")
         assert app.busy
-        assert _request(_socket_path(app), {"cmd": "send", "message": "then this"}) == {"ok": True}
+        assert _request(_socket_path(app), {"cmd": "send", "message": "then this"})["ok"] is True
         await asyncio.sleep(0.3)
         assert app._test_turns == ["first"], "no second turn may start while one runs"
         # The turn ends: the queued message becomes the next turn.
@@ -246,9 +255,125 @@ async def test_one_shot_drains_the_control_inbox_before_it_exits(
         # the one-shot turn ran; a control message arrives now, before the
         # end-of-turn drain sees it
         reply = _request(_socket_path(app), {"cmd": "send", "message": "sent mid-turn"})
-        assert reply == {"ok": True}
+        assert reply["ok"] is True
         await pilot.pause()
         await pilot.pause(0.2)
         assert await _turns(app, 2) == ["one-shot task", "sent mid-turn"]
         assert "sent mid-turn" in _log_text(app)
         assert exits == [True], "the one-shot session still leaves, after the message ran"
+
+
+async def test_status_reports_the_protocol_version(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A client learns which requests the server knows from `status`."""
+    from agentknit_tui.app import AgentTUI
+
+    _bindable_dir(tmp_path)
+    _require_protocol_v1()
+    _patch_client(monkeypatch)
+    app = AgentTUI(_make_schema(), non_interactive=True, session_dir=tmp_path)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        assert _request(_socket_path(app), {"cmd": "status"})["protocol"] == 1
+        app.exit()
+
+
+async def test_control_message_sender_reaches_the_turn(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A `sender` on the wire is passed to run_turn as the turn's sender."""
+    import agentknit_tui.app as appmod
+    from agentknit_tui.app import AgentTUI
+
+    _require_protocol_v1()
+    _bindable_dir(tmp_path)
+    _patch_client(monkeypatch)
+    seen: list[dict[str, Any]] = []
+    monkeypatch.setattr(appmod.agentknit, "run_turn", lambda *a, **kw: seen.append(kw))
+    monkeypatch.setattr(appmod, "_RUN_TURN_TAKES_SENDER", True)
+    app = AgentTUI(_make_schema(), non_interactive=True, session_dir=tmp_path)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        reply = _request(_socket_path(app), {
+            "cmd": "send", "message": "from a peer",
+            "sender": {"type": "peer", "name": "a1"}})
+        assert reply["ok"] is True
+        for _ in range(100):
+            if seen:
+                break
+            await asyncio.sleep(0.02)
+        assert [kw.get("sender") for kw in seen] == [{"kind": "peer", "name": "a1"}]
+        app.exit()
+
+
+async def test_control_message_outcome_is_reported(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """`result` follows the turn: pending, running, then done or failed."""
+    import agentknit_tui.app as appmod
+    from agentknit_tui.app import AgentTUI, _QueuedEvent
+
+    _require_protocol_v1()
+    _bindable_dir(tmp_path)
+    _patch_client(monkeypatch)
+    # The real reporter is kept: the outcome must reach the socket, which
+    # the test reads back through `result`.
+
+    # The engine is faked below _run_turn, so the real _run_turn does the
+    # reporting.  The turn's end is observed through the real result request.
+    def fake_run_turn(client: Any, model: str, session: dict, task: str | None,
+                      **kwargs: Any) -> None:
+        if task == "fails":
+            raise RuntimeError("boom")
+        # The engine's own end-of-turn events, drained by the UI thread.
+        app._event_q.put(_QueuedEvent("final_answer", {"text": f"done: {task}"}))
+
+    monkeypatch.setattr(appmod.agentknit, "run_turn", fake_run_turn)
+    monkeypatch.setattr(appmod, "_RUN_TURN_TAKES_SENDER", True)
+    app = AgentTUI(_make_schema(), non_interactive=True, session_dir=tmp_path)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        path = _socket_path(app)
+
+        async def _await_state(message_id: int, state: str) -> dict[str, Any]:
+            """Poll `result` until the message reports *state*."""
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + 5.0
+            reply: dict[str, Any] = {}
+            while loop.time() < deadline:
+                reply = _request(path, {"cmd": "result", "id": message_id})
+                if reply["state"] == state:
+                    break
+                await asyncio.sleep(0.02)
+            return reply
+
+        done_id = _request(path, {"cmd": "send", "message": "works"})["id"]
+        assert (await _await_state(done_id, "done")) == {
+            "ok": True, "id": done_id, "state": "done", "error": None}
+        failed_id = _request(path, {"cmd": "send", "message": "fails"})["id"]
+        assert (await _await_state(failed_id, "failed")) == {
+            "ok": True, "id": failed_id, "state": "failed", "error": "boom"}
+        app.exit()
+
+
+async def test_cancelled_control_message_never_runs(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A message cancelled while a turn runs is skipped when the turn ends."""
+    from agentknit_tui.app import AgentTUI, _QueuedEvent
+
+    _require_protocol_v1()
+    _bindable_dir(tmp_path)
+    _patch_client(monkeypatch)
+    _fake_turn(monkeypatch, hang=True)
+    app = AgentTUI(_make_schema(), non_interactive=True, session_dir=tmp_path)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        app._begin_turn("first")
+        path = _socket_path(app)
+        dropped = _request(path, {"cmd": "send", "message": "never mind"})["id"]
+        _request(path, {"cmd": "send", "message": "still wanted"})
+        assert _request(path, {"cmd": "cancel", "id": dropped})["cancelled"] is True
+        assert _request(path, {"cmd": "status"})["pending"] == 1
+        app._event_q.put(_QueuedEvent("final_answer", {"text": "first done"}))
+        app._event_q.put(None)
+        assert await _turns(app, 2) == ["first", "still wanted"]
+        assert _request(path, {"cmd": "result", "id": dropped})["state"] == "cancelled"
+        app.exit()

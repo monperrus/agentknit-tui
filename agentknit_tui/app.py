@@ -41,7 +41,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import agentknit
 from agentknit import (
@@ -98,9 +98,15 @@ _side_query: Callable[..., str] | None = getattr(agentknit, "side_query", None)
 _RUN_TURN_TAKES_SENDER = "sender" in inspect.signature(agentknit.run_turn).parameters
 
 # Drains the control socket's inbox; None when the engine has no such feature
-# (an older agentknit).
+# (an older agentknit).  poll_control_message keeps the message's id (for
+# result requests) and sender; an engine without it is read through
+# poll_control_inbox, which drops both.
+_poll_control_message: Callable[..., Any] | None = getattr(
+    agentknit, "poll_control_message", None)
 _poll_control_inbox: Callable[..., str | None] | None = getattr(
     agentknit, "poll_control_inbox", None)
+_report_control_result: Callable[..., None] | None = getattr(
+    agentknit, "report_control_result", None)
 
 
 def _is_unbindable_control_socket(exc: BaseException) -> bool:
@@ -114,6 +120,16 @@ def _is_unbindable_control_socket(exc: BaseException) -> bool:
     return isinstance(exc, OSError) and exc.errno in (errno.EACCES, errno.EPERM)
 
 # ── event envelope ────────────────────────────────────────────────────────────
+
+
+class _ControlTurn(NamedTuple):
+    """A message taken from the control socket's inbox, about to run as a turn.
+
+    `sender` is None for a message the operator is understood to have written.
+    """
+
+    message: str
+    sender: dict[str, str] | None
 
 
 @dataclass
@@ -787,6 +803,9 @@ class AgentTUI(App):
         # on mount and quit when the turn ends, mirroring the REPL's
         # one_shot_task semantics.
         self._oneshot = bool(non_interactive and prefill and prefill.strip())
+        # The id of the control-socket message the running turn is executing,
+        # whose outcome is reported to the socket when the turn ends.
+        self._control_turn_id: int | None = None
         # Final answer of a one-shot turn, echoed to stdout after exit: the
         # alt screen is torn down, so pipe/cron callers must get it plainly.
         self._last_answer = ""
@@ -1007,6 +1026,8 @@ class AgentTUI(App):
         self._cancel_token = CancelToken()
         extra: dict[str, Any] = (
             {"sender": sender} if sender and _RUN_TURN_TAKES_SENDER else {})
+        control_id = self._control_turn_id
+        self._control_turn_id = None
         try:
             try:
                 agentknit.run_turn(
@@ -1016,6 +1037,7 @@ class AgentTUI(App):
             except KeyboardInterrupt:
                 # Cancellation or a real interrupt — surface a notice.
                 self._event_q.put(_QueuedEvent("interrupted", {}))
+                self._report_control_outcome(control_id, "failed", "interrupted")
             except RateLimitError as exc:
                 # No retry-after info was given — the engine already stopped
                 # the loop instead of guessing a delay. Surface it plainly.
@@ -1025,10 +1047,14 @@ class AgentTUI(App):
                 text = f"{label}: {exc}"
                 self._event_q.put(_QueuedEvent(
                     "error", {"text": text, "fmt": f"\033[31m{text}\033[0m"}))
+                self._report_control_outcome(control_id, "failed", text)
             except Exception as exc:  # noqa: BLE001 — engine surfaces its own errors too
                 self._event_q.put(_QueuedEvent(
                     "error", {"text": str(exc),
                               "fmt": f"\033[31mError: {exc}\033[0m"}))
+                self._report_control_outcome(control_id, "failed", str(exc))
+            else:
+                self._report_control_outcome(control_id, "done")
             finally:
                 with contextlib.suppress(Exception):
                     _ak_core._save_messages_snapshot(self._session)
@@ -1036,6 +1062,12 @@ class AgentTUI(App):
             # Keep the token until _end_turn_ui clears busy. Clearing it here
             # creates a window where Ctrl+C sees busy=True but cannot cancel.
             self._event_q.put(None)  # sentinel: turn finished
+
+    def _report_control_outcome(self, control_id: int | None, state: str,
+                                error: str | None = None) -> None:
+        """Tell the control socket how the turn that ran message *control_id* ended."""
+        if control_id is not None and _report_control_result is not None:
+            _report_control_result(self._session, control_id, state, error)
 
     @work(thread=True, group="side")
     def _run_side_query(self, question: str) -> None:
@@ -1245,15 +1277,34 @@ class AgentTUI(App):
         at once), so a message sent while the one-shot turn ran would be
         acknowledged and then dropped. This drains it at the end of the turn.
         """
-        if _poll_control_inbox is None:
+        if _poll_control_message is None and _poll_control_inbox is None:
             return False
-        pending = _poll_control_inbox(self._session)
-        if pending is None:
+        taken = self._take_control_message()
+        if taken is None:
             return False
         log = self.query_one("#conversation", SelectableRichLog)
-        log.write(self._render_user(pending, control=True))
-        self._begin_turn(pending)
+        log.write(self._render_user(taken.message, control=True))
+        self._begin_turn(taken.message, taken.sender)
         return True
+
+    def _take_control_message(self) -> _ControlTurn | None:
+        """The next queued control-socket message, or None when none waits.
+
+        A message a `cancel` request removed while it waited is skipped by
+        the engine.  The outcome of the turn that runs the message is
+        reported to the socket's `result` requests when the engine can.
+        """
+        if _poll_control_message is not None:
+            message = _poll_control_message(self._session)
+            if message is None:
+                return None
+            message_id = getattr(message, "id", None)
+            if _report_control_result is not None and message_id is not None:
+                _report_control_result(self._session, message_id, "running")
+                self._control_turn_id = message_id
+            return _ControlTurn(message.message, getattr(message, "sender", None))
+        pending = _poll_control_inbox(self._session) if _poll_control_inbox else None
+        return None if pending is None else _ControlTurn(pending, None)
 
     # ── input handling ────────────────────────────────────────────────────────
 
@@ -1564,14 +1615,15 @@ class AgentTUI(App):
         never blocks the UI thread. A message that arrives mid-turn waits in
         the session's inbox until the turn ends.
         """
-        if self.busy or self._oneshot or _poll_control_inbox is None:
+        if self.busy or self._oneshot or (_poll_control_message is None
+                                          and _poll_control_inbox is None):
             return
-        pending = _poll_control_inbox(self._session)
-        if pending is None:
+        taken = self._take_control_message()
+        if taken is None:
             return
         log = self.query_one("#conversation", SelectableRichLog)
-        log.write(self._render_user(pending, control=True))
-        self._begin_turn(pending)
+        log.write(self._render_user(taken.message, control=True))
+        self._begin_turn(taken.message, taken.sender)
 
     def _resume_command(self) -> str:
         """The command that resumes this session, like the REPL's hint.
