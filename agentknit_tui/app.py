@@ -1229,10 +1229,31 @@ class AgentTUI(App):
         self._poll_control_inbox()
         if self._oneshot:
             # The one-shot task has run to completion (or failure) — no
-            # further input is coming, so leave the TUI. The final answer is
-            # echoed to stdout by _print_one_shot_answer() after the driver
-            # tears down the alt screen.
+            # further input is coming from the keyboard, so leave the TUI —
+            # but a message that arrived over the control socket while the
+            # turn ran must not be dropped: _poll_control_inbox skips the
+            # inbox in one-shot mode, so drain it here and run what it holds
+            # as further turns; the last one exits instead.
+            if self._drain_control_inbox_once():
+                return
             self.exit()
+
+    def _drain_control_inbox_once(self) -> bool:
+        """Pop one control-socket message and start it as a turn; True when one was run.
+
+        One-shot mode never polls the inbox (``_poll_control_inbox`` returns
+        at once), so a message sent while the one-shot turn ran would be
+        acknowledged and then dropped. This drains it at the end of the turn.
+        """
+        if _poll_control_inbox is None:
+            return False
+        pending = _poll_control_inbox(self._session)
+        if pending is None:
+            return False
+        log = self.query_one("#conversation", SelectableRichLog)
+        log.write(self._render_user(pending, control=True))
+        self._begin_turn(pending)
+        return True
 
     # ── input handling ────────────────────────────────────────────────────────
 

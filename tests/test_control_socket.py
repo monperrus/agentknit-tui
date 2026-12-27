@@ -126,7 +126,10 @@ async def test_socket_answers_status_and_is_removed_on_exit(
     async with app.run_test(size=(100, 30)) as pilot:
         await pilot.pause()
         path = _socket_path(app)
-        assert path.name == f"{app._session['session_id']}_control.sock"
+        # An explicit session_dir names the socket control.sock; the default
+        # (no session_dir) names it {session_id}_control.sock, which `wake`
+        # globs under the journal directory.
+        assert path.name == "control.sock"
         reply = _request(path, {"cmd": "status"})
         assert reply["ok"] is True
         assert reply["busy"] is False
@@ -217,3 +220,35 @@ async def test_unbindable_socket_does_not_stop_the_tui(
         await pilot.pause()
         assert "1 tools" in _log_text(app) or "session" in _log_text(app)
         app.exit()
+
+
+async def test_one_shot_drains_the_control_inbox_before_it_exits(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A message sent over the socket while the one-shot turn ran is not dropped.
+
+    One-shot mode never polls the inbox; the turn's end drains it and runs
+    what it holds as a further turn, and only then leaves.
+    """
+    from agentknit_tui.app import AgentTUI
+
+    _bindable_dir(tmp_path)
+    _patch_client(monkeypatch)
+    _fake_turn(monkeypatch)
+    exits: list[bool] = []
+    monkeypatch.setattr(AgentTUI, "exit", lambda self, *a, **k: exits.append(True))
+    app = AgentTUI(_make_schema(), non_interactive=True, prefill="one-shot task",
+                   session_dir=tmp_path)
+    async with app.run_test(size=(100, 30)) as pilot:
+        for _ in range(100):
+            if not app.busy:
+                break
+            await pilot.pause(0.05)
+        # the one-shot turn ran; a control message arrives now, before the
+        # end-of-turn drain sees it
+        reply = _request(_socket_path(app), {"cmd": "send", "message": "sent mid-turn"})
+        assert reply == {"ok": True}
+        await pilot.pause()
+        await pilot.pause(0.2)
+        assert await _turns(app, 2) == ["one-shot task", "sent mid-turn"]
+        assert "sent mid-turn" in _log_text(app)
+        assert exits == [True], "the one-shot session still leaves, after the message ran"
