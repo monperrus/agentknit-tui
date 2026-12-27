@@ -4,6 +4,8 @@ Usage mirrors the ``agent-glm-5.2.py`` wrappers it replaces:
 
     agentknit-tui                       # default glm-5.2 via z.ai
     agentknit-tui glm-5.2               # explicit model, default endpoint
+    agentknit-tui --inference-db mistral zai-glm-5.4
+    agentknit-tui --inference-db mistral --model zai-glm-5.4 "<task>"
     agentknit-tui "qwen3-8b" "https://openrouter.ai/api/v1"
     agentknit-tui "<task>"              # prefill the prompt with the task
     agentknit-tui --session <id>        # resume a previous trajectory

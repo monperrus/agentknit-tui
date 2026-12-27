@@ -57,6 +57,8 @@ It depends on `agentknit`, `textual`, and `rich`.
 ```
 agentknit-tui                       # default: glm-5.2 via z.ai
 agentknit-tui glm-5.2
+agentknit-tui --inference-db mistral zai-glm-5.4
+agentknit-tui --inference-db mistral --model zai-glm-5.4 "<task>"
 agentknit-tui "qwen3-8b" "https://openrouter.ai/api/v1"
 agentknit-tui --session <id>        # resume a previous trajectory
 agentknit-tui --non-interactive     # drop ask_user* tools from the schema

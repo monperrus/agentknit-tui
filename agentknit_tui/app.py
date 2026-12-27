@@ -2185,13 +2185,16 @@ def build_schema_from_argv(argv: list[str]) -> tuple[dict, dict]:
     stays compatible with arbitrary wrapper scripts.
     """
     flags_with_value = {"--session", "--max-tokens", "--system-prompt-supplement",
-                        "--cache-key"}
+                        "--cache-key", "--inference-db", "--model"}
     non_interactive = "--non-interactive" in argv
     strict = "--no-strict-cache-proof" not in argv
     session_id: str | None = None
     max_tokens: int | None = None
     supplement = ""
     cache_key: str | None = None
+    inference_db: str | None = None
+    model = "glm-5.2"
+    explicit_model = False
     positional: list[str] = []
     skip = False
     for arg in argv:
@@ -2214,6 +2217,15 @@ def build_schema_from_argv(argv: list[str]) -> tuple[dict, dict]:
             cache_key = _next(argv, arg)
             skip = True
             continue
+        if arg == "--inference-db":
+            inference_db = _next(argv, arg)
+            skip = True
+            continue
+        if arg == "--model":
+            model = _next(argv, arg)
+            explicit_model = True
+            skip = True
+            continue
         if arg.startswith("--"):
             if arg in flags_with_value:
                 skip = True
@@ -2223,10 +2235,14 @@ def build_schema_from_argv(argv: list[str]) -> tuple[dict, dict]:
 
     # Default: try to load a glm-5.2 spec so `agentknit-tui` works with no args,
     # matching the agent-glm-5.2.py wrapper that motivated this TUI.
-    model = "glm-5.2"
     endpoint = "https://api.z.ai/api/coding/paas/v4"
     prefill = ""
-    if positional:
+    if explicit_model:
+        prefill = " ".join(positional)
+    elif inference_db and positional:
+        model = positional[0]
+        prefill = " ".join(positional[1:])
+    elif positional:
         model, endpoint_arg = _split_model_endpoint(positional[0])
         if endpoint_arg:
             endpoint = endpoint_arg
@@ -2238,11 +2254,12 @@ def build_schema_from_argv(argv: list[str]) -> tuple[dict, dict]:
             # prefill (agent-glm wrapper semantics), model stays the default.
             model = "glm-5.2"
             prefill = " ".join(positional)
-    schema = load_specification(model, endpoint)
+    schema = (load_specification(model, endpoint, inference_db=inference_db)
+               if inference_db else load_specification(model, endpoint))
 
     # Inject keyring config for z.ai when using the default spec, mirroring
     # agent-glm-5.2.py. Harmless for other providers.
-    if endpoint.startswith("https://api.z.ai"):
+    if not inference_db and endpoint.startswith("https://api.z.ai"):
         schema.setdefault("keyring_service", "z.ai")
         schema.setdefault("keyring_username", "api_key")
 

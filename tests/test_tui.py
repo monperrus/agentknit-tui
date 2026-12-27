@@ -1090,6 +1090,45 @@ def test_build_schema_from_argv_defaults(monkeypatch: pytest.MonkeyPatch) -> Non
     assert kwargs["strict_cache_proof"] is True
 
 
+def test_build_schema_from_argv_uses_inference_db(monkeypatch: pytest.MonkeyPatch) -> None:
+    import agentknit_tui.app as appmod
+
+    captured: dict = {}
+
+    def fake_load(model: str, endpoint: str, inference_db: str | None = None) -> dict:
+        captured.update(model=model, endpoint=endpoint, inference_db=inference_db)
+        return {"model": model, "endpoint": "https://api.mistral.ai/v1",
+                "inference_db": inference_db, "inferred_tool_schema": []}
+
+    monkeypatch.setattr(appmod, "load_specification", fake_load)
+    schema, kwargs = appmod.build_schema_from_argv(
+        ["--inference-db", "mistral", "zai-glm-5.4", "fix the bug"]
+    )
+    assert captured == {"model": "zai-glm-5.4", "endpoint": "https://api.z.ai/api/coding/paas/v4",
+                        "inference_db": "mistral"}
+    assert schema["inference_db"] == "mistral"
+    assert "keyring_service" not in schema
+    assert kwargs["prefill"] == "fix the bug"
+
+
+def test_build_schema_from_argv_explicit_model_overrides_the_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import agentknit_tui.app as appmod
+
+    captured: dict = {}
+
+    def fake_load(model: str, endpoint: str) -> dict:
+        captured.update(model=model, endpoint=endpoint)
+        return {"model": model, "endpoint": endpoint, "inferred_tool_schema": []}
+
+    monkeypatch.setattr(appmod, "load_specification", fake_load)
+    schema, kwargs = appmod.build_schema_from_argv(["--model", "qwen3-8b", "fix the bug"])
+    assert captured["model"] == "qwen3-8b"
+    assert schema["model"] == "qwen3-8b"
+    assert kwargs["prefill"] == "fix the bug"
+
+
 @pytest.mark.asyncio
 async def test_arrow_up_recalls_prompts_from_this_folder(
     monkeypatch: pytest.MonkeyPatch, tmp_path
