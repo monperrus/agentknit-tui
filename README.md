@@ -198,6 +198,18 @@ appended.
   appended to the session log, and — after Textual restores the plain
   console — the same dim `Resume: …` line the REPL prints is echoed so the
   session can be continued with `--session <id>`.
+- The session is started with a control socket
+  (`init_session(control_socket=True)`), like the REPL's `--control-socket`:
+  another process can inject a message into the running session with
+  `agentknit.send_control_message(path, "text")` or ask whether it is busy
+  (`{"cmd": "status"}`), without tmux keystrokes. The socket is
+  `~/.local/share/agent_probe/<model>/<session-id>_control.sock` (owner-only),
+  the path `wake` and `autonomy-launch` look for. The REPL drains that inbox
+  before each prompt; the TUI has no prompt loop, so it polls the inbox
+  every 0.5 s while idle and again when a turn ends: a message that arrives
+  mid-turn runs next, messages run one turn each, in order. A sandbox that
+  refuses the bind (nono grants no such path) is not an error: the session
+  then runs without a control socket.
 - The TUI drives cancellation through the `CancelToken`. A second `Ctrl+C`
   force-quits when a blocked request cannot observe cancellation; `Ctrl+D`
   always quits immediately, independent of cooperative turn cancellation.

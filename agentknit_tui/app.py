@@ -25,6 +25,7 @@ Ctrl+C / Escape / stop binding so a turn can be interrupted cooperatively.
 from __future__ import annotations
 
 import contextlib
+import errno
 import inspect
 import io
 import json
@@ -95,6 +96,22 @@ _side_query: Callable[..., str] | None = getattr(agentknit, "side_query", None)
 # Who a non-operator turn is from (agent-inbox) goes to run_turn(sender=); an
 # agentknit without it runs the turn without the sender rather than failing.
 _RUN_TURN_TAKES_SENDER = "sender" in inspect.signature(agentknit.run_turn).parameters
+
+# Drains the control socket's inbox; None when the engine has no such feature
+# (an older agentknit).
+_poll_control_inbox: Callable[..., str | None] | None = getattr(
+    agentknit, "poll_control_inbox", None)
+
+
+def _is_unbindable_control_socket(exc: BaseException) -> bool:
+    """True when *exc* is the control socket's bind being refused by the OS.
+
+    ``init_session(control_socket=True)`` binds a unix socket, and a sandbox
+    may deny that (nono grants no such path: EACCES, or EPERM under
+    Landlock). Only that case is retried without a socket; any other
+    failure of ``init_session`` is a real one and is raised again.
+    """
+    return isinstance(exc, OSError) and exc.errno in (errno.EACCES, errno.EPERM)
 
 # ── event envelope ────────────────────────────────────────────────────────────
 
@@ -754,11 +771,13 @@ class AgentTUI(App):
         strict_cache_proof: bool = True,
         min_cacheable_tokens: int | None = None,
         prefill: str = "",
+        session_dir: str | Path | None = None,
     ) -> None:
         super().__init__()
         self._schema = schema
         self._non_interactive = non_interactive
         self._session_id_in = session_id
+        self._session_dir = session_dir
         self._supplement = system_prompt_supplement
         self._max_output_tokens = max_output_tokens
         self._strict_cache_proof = strict_cache_proof
@@ -810,8 +829,11 @@ class AgentTUI(App):
         self._history = PromptHistory()
         self._resume_hint_printed = False
         self._ran_interactive = False
-        self._session = init_session(
-            schema,
+        # The control socket lets another process inject a message into this
+        # session (wake, autonomy-launch) without tmux keystrokes. A sandbox
+        # that refuses the bind (nono grants no such path) must not stop the
+        # TUI: the session then runs without one, as before the feature.
+        session_opts: dict[str, Any] = dict(
             non_interactive=non_interactive,
             resumed_from=session_id,
             system_prompt_supplement=system_prompt_supplement,
@@ -819,7 +841,14 @@ class AgentTUI(App):
             strict_cache_proof=strict_cache_proof,
             min_cacheable_tokens=min_cacheable_tokens,
             on_event=self._on_event,
+            session_dir=session_dir,
         )
+        try:
+            self._session = init_session(schema, control_socket=True, **session_opts)
+        except OSError as exc:
+            if not _is_unbindable_control_socket(exc):
+                raise
+            self._session = init_session(schema, **session_opts)
         self._model_name = self._session.get("model") or schema.get("model", "agent")
         timing_sink = _TimingSink(
             self._session.get("durable_sink"), self._on_timing_record)
@@ -848,6 +877,10 @@ class AgentTUI(App):
         self.set_interval(0.05, self._drain_events)
         # 30 s ticker: the cache-warmth countdown advances even while idle.
         self.set_interval(30, self._tick_cache_warmth)
+        # 0.5 s poll: a message queued over the control socket while the
+        # TUI is idle starts a turn (the REPL drains the inbox before each
+        # prompt; the TUI has no prompt loop to hang that on).
+        self.set_interval(0.5, self._poll_control_inbox)
         # Spinner timer, paused while idle (resumed by watch_busy).
         self._spinner_frame = 0
         self._busy_since = time.monotonic()
@@ -1191,6 +1224,9 @@ class AgentTUI(App):
         self._watch_current_task()
         self.query_one("#prompt", TextArea).focus()
         self.refresh()
+        # A message queued over the control socket mid-turn runs now, instead
+        # of waiting for the next poll tick.
+        self._poll_control_inbox()
         if self._oneshot:
             # The one-shot task has run to completion (or failure) — no
             # further input is coming, so leave the TUI. The final answer is
@@ -1494,6 +1530,27 @@ class AgentTUI(App):
             _ak_core._log(self._session, {"type": "session_end",
                                           "session_id": self._session.get("session_id"),
                                           "reason": "tui_exit"})
+        # A dead session must not leave a stale socket a client could connect
+        # to (and hang on: nothing would ever accept).
+        with contextlib.suppress(Exception):
+            _ak_core._close_control_server(self._session)
+
+    def _poll_control_inbox(self) -> None:
+        """Run the next control-socket message as a turn, if the TUI is idle.
+
+        One message per call: a turn that ends at once lets the next poll
+        tick (or the end-of-turn call) start the next one, so a long queue
+        never blocks the UI thread. A message that arrives mid-turn waits in
+        the session's inbox until the turn ends.
+        """
+        if self.busy or self._oneshot or _poll_control_inbox is None:
+            return
+        pending = _poll_control_inbox(self._session)
+        if pending is None:
+            return
+        log = self.query_one("#conversation", SelectableRichLog)
+        log.write(self._render_user(pending, control=True))
+        self._begin_turn(pending)
 
     def _resume_command(self) -> str:
         """The command that resumes this session, like the REPL's hint.
@@ -1951,15 +2008,17 @@ class AgentTUI(App):
         return Text(self.title + "\n", style="bold blue")
 
     def _render_user(self, text: str, *, side: bool = False,
-                     stamp: str | None = None) -> Any:
+                     stamp: str | None = None, control: bool = False) -> Any:
         """The operator's prompt: dated label, framed by a rule above and below.
 
         *stamp* overrides the label's ``HH:MM`` (resume replay shows the
-        message's original time, not the replay's).
+        message's original time, not the replay's). *control* labels a
+        message that arrived over the control socket, not from the keyboard.
         """
         stamp = stamp if stamp is not None else datetime.now().strftime("%H:%M")
         prefix = f"{stamp} " if stamp else ""
-        role = "you (side question)" if side else "you"
+        role = ("you (side question)" if side
+                else "control socket" if control else "you")
         label = f"{prefix}{role}\n"
         return Group(
             Rule(style="dim green"),

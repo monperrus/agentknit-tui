@@ -1,0 +1,219 @@
+"""The session's control socket: bound at startup, drained while idle, closed on exit.
+
+``init_session(control_socket=True)`` lets another process inject a message
+into a running session (``wake``, ``autonomy-launch``) without tmux
+keystrokes. The REPL drains that inbox before each prompt; the TUI has no
+prompt loop, so it polls while idle.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import socket
+import types
+from pathlib import Path
+from typing import Any
+
+import pytest
+from test_tui import _log_text, _make_schema
+
+
+def _patch_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    import agentknit_tui.app as appmod
+
+    monkeypatch.setattr(
+        appmod, "create_client",
+        lambda schema: types.SimpleNamespace(
+            chat=types.SimpleNamespace(
+                completions=types.SimpleNamespace(create=lambda **k: None)
+            )
+        ),
+    )
+
+
+def _request(path: Path, payload: dict[str, Any]) -> dict[str, Any]:
+    """One control-protocol request over a raw unix socket (the wire ``wake`` speaks)."""
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+        conn.settimeout(3)
+        conn.connect(str(path))
+        conn.sendall((json.dumps(payload) + "\n").encode())
+        buf = b""
+        while not buf.endswith(b"\n"):
+            chunk = conn.recv(65536)
+            if not chunk:
+                break
+            buf += chunk
+    reply: dict[str, Any] = json.loads(buf.decode())
+    return reply
+
+
+def _socket_path(app: Any) -> Path:
+    assert app._session.get("control_socket_enabled") is True
+    return Path(app._session["control_socket_path"])
+
+
+def _fake_turn(monkeypatch: pytest.MonkeyPatch, *, hang: bool = False) -> None:
+    """Record each turn's task; end it at once unless *hang* (blocked in a long tool call)."""
+    import agentknit_tui.app as appmod
+    from agentknit_tui.app import _QueuedEvent
+
+    def fake_turn(self: Any, task: str | None, *args: Any, **kwargs: Any) -> None:
+        self._test_turns = getattr(self, "_test_turns", []) + [task]
+        if not hang:
+            self._event_q.put(_QueuedEvent("final_answer", {"text": f"done: {task}"}))
+            self._event_q.put(None)
+
+    monkeypatch.setattr(appmod.AgentTUI, "_run_turn", fake_turn)
+
+
+async def _turns(app: Any, n: int, *, timeout: float = 5.0) -> list[str | None]:
+    """Wait until *n* turns were started by the patched ``_run_turn``."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while loop.time() < deadline:
+        if len(getattr(app, "_test_turns", [])) >= n:
+            break
+        await asyncio.sleep(0.05)
+    return getattr(app, "_test_turns", [])
+
+
+async def test_init_session_is_asked_for_a_control_socket(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """The TUI asks agentknit for a control socket, on a fresh session and on a resume."""
+    import agentknit_tui.app as appmod
+    from agentknit_tui.app import AgentTUI
+
+    _patch_client(monkeypatch)
+    seen: list[dict[str, Any]] = []
+
+    def fake_init_session(schema: dict, **kwargs: Any) -> dict:
+        seen.append(kwargs)
+        return {"session_id": "abc123", "model": schema["model"], "messages": [],
+                "log_path": "/tmp/x.jsonl", "tools": []}
+
+    monkeypatch.setattr(appmod, "init_session", fake_init_session)
+    AgentTUI(_make_schema(), non_interactive=True)
+    AgentTUI(_make_schema(), non_interactive=True, session_id="4e55afe7c1ce")
+    assert [k.get("control_socket") for k in seen] == [True, True]
+    assert [k.get("session_dir") for k in seen] == [None, None]
+    # An explicit session_dir is where the socket goes, next to the journal.
+    AgentTUI(_make_schema(), non_interactive=True, session_dir="/tmp/elsewhere")
+    assert seen[-1]["session_dir"] == "/tmp/elsewhere"
+
+
+def _bindable_dir(tmp_path: Path) -> Path:
+    """A directory this process may bind a unix socket in (none under a sandbox: skip)."""
+    probe = tmp_path / "probe.sock"
+    try:
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.bind(str(probe))
+        s.close()
+        probe.unlink()
+    except OSError:
+        pytest.skip("this sandbox refuses unix-socket binds (nono: no granted bind path)")
+    return tmp_path
+
+
+async def test_socket_answers_status_and_is_removed_on_exit(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A real ``init_session`` binds the socket ``wake`` globs for; it answers ``status``."""
+    from agentknit_tui.app import AgentTUI
+
+    _patch_client(monkeypatch)
+    _bindable_dir(tmp_path)
+    app = AgentTUI(_make_schema(), non_interactive=True, session_dir=tmp_path)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        path = _socket_path(app)
+        assert path.name == f"{app._session['session_id']}_control.sock"
+        reply = _request(path, {"cmd": "status"})
+        assert reply["ok"] is True
+        assert reply["busy"] is False
+        assert reply["pending"] == 0
+        assert reply["session_id"] == app._session["session_id"]
+        app.exit()
+    await asyncio.sleep(0.05)
+    assert not path.exists(), "a dead session must not leave its socket file behind"
+
+
+async def test_control_message_runs_as_a_turn_while_idle(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A message sent over the socket while the TUI is idle starts a turn, like the REPL."""
+    from agentknit_tui.app import AgentTUI
+
+    _bindable_dir(tmp_path)
+    _patch_client(monkeypatch)
+    _fake_turn(monkeypatch)
+    app = AgentTUI(_make_schema(), non_interactive=True, session_dir=tmp_path)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        assert _request(_socket_path(app), {"cmd": "send", "message": "it is time"}) == {"ok": True}
+        assert await _turns(app, 1) == ["it is time"]
+        assert "it is time" in _log_text(app)
+        app.exit()
+
+
+async def test_control_messages_run_in_order(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Messages sent back to back run FIFO, one turn each."""
+    from agentknit_tui.app import AgentTUI
+
+    _bindable_dir(tmp_path)
+    _patch_client(monkeypatch)
+    _fake_turn(monkeypatch)
+    app = AgentTUI(_make_schema(), non_interactive=True, session_dir=tmp_path)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        path = _socket_path(app)
+        _request(path, {"cmd": "send", "message": "one"})
+        _request(path, {"cmd": "send", "message": "two"})
+        assert await _turns(app, 2) == ["one", "two"]
+        app.exit()
+
+
+async def test_control_message_waits_for_the_running_turn(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A message that arrives mid-turn is not lost: it runs once the turn ends."""
+    from agentknit_tui.app import AgentTUI, _QueuedEvent
+
+    _bindable_dir(tmp_path)
+    _patch_client(monkeypatch)
+    _fake_turn(monkeypatch, hang=True)
+    app = AgentTUI(_make_schema(), non_interactive=True, session_dir=tmp_path)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        app._begin_turn("first")
+        assert app.busy
+        assert _request(_socket_path(app), {"cmd": "send", "message": "then this"}) == {"ok": True}
+        await asyncio.sleep(0.3)
+        assert app._test_turns == ["first"], "no second turn may start while one runs"
+        # The turn ends: the queued message becomes the next turn.
+        app._event_q.put(_QueuedEvent("final_answer", {"text": "first done"}))
+        app._event_q.put(None)
+        assert await _turns(app, 2) == ["first", "then this"]
+        app.exit()
+
+
+async def test_unbindable_socket_does_not_stop_the_tui(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A sandbox that refuses the bind (nono grants no such path) must not crash startup.
+
+    The session then runs without a control socket, as before the feature.
+    """
+    import agentknit._control as control
+
+    from agentknit_tui.app import AgentTUI
+
+    _patch_client(monkeypatch)
+
+    def refused(self: Any, *args: Any, **kwargs: Any) -> None:
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(control.ControlServer, "__init__", refused)
+    app = AgentTUI(_make_schema(), non_interactive=True)
+    assert app._session.get("control_socket_enabled") is not True
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        assert "1 tools" in _log_text(app) or "session" in _log_text(app)
+        app.exit()
