@@ -219,8 +219,9 @@ appended.
   every 0.5 s while idle and again when a turn ends: a message that arrives
   mid-turn runs next, messages run one turn each, in order. The TUI passes
   a message's `sender` on to the turn, so the model sees who wrote it, and
-  reports each message's outcome to `{"cmd": "result", "id": ...}` requests;
-  the protocol is specified in agentknit's
+  reports each message's outcome to `{"cmd": "result", "id": ...}` requests
+  (`failed` when the engine stopped the turn on an error, as well as when it
+  raised); the protocol is specified in agentknit's
   [`control-protocol.md`](https://github.com/monperrus/agentknit/blob/main/control-protocol.md).
   A sandbox that
   refuses the bind (nono grants no such path) is not an error: the session

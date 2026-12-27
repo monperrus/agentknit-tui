@@ -1061,7 +1061,7 @@ class AgentTUI(App):
         self._control_turn_id = None
         try:
             try:
-                agentknit.run_turn(
+                result = agentknit.run_turn(
                     self._client, self._model_name, self._session, task,
                     cancel=self._cancel_token, **extra,
                 )
@@ -1085,7 +1085,14 @@ class AgentTUI(App):
                               "fmt": f"\033[31mError: {exc}\033[0m"}))
                 self._report_control_outcome(control_id, "failed", str(exc))
             else:
-                self._report_control_outcome(control_id, "done")
+                # The engine handles most errors itself and returns a result
+                # that carries the error text: that turn failed, it did not
+                # succeed.  getattr: an older agentknit has no such field.
+                error = getattr(result, "error", None)
+                if error:
+                    self._report_control_outcome(control_id, "failed", error)
+                else:
+                    self._report_control_outcome(control_id, "done")
             finally:
                 with contextlib.suppress(Exception):
                     _ak_core._save_messages_snapshot(self._session)

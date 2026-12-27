@@ -377,3 +377,48 @@ async def test_cancelled_control_message_never_runs(
         assert await _turns(app, 2) == ["first", "still wanted"]
         assert _request(path, {"cmd": "result", "id": dropped})["state"] == "cancelled"
         app.exit()
+
+
+async def test_control_message_reports_an_engine_handled_error_as_failed(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A turn the engine ends on an error it handled itself is `failed`, not `done`.
+
+    The engine logs most API errors and returns a result carrying the error
+    instead of raising; the TUI must read it, or `result` says `done` for a
+    turn that produced no reply.
+    """
+    import agentknit_tui.app as appmod
+    from agentknit_tui.app import AgentTUI, _QueuedEvent
+
+    _require_protocol_v1()
+    _bindable_dir(tmp_path)
+    _patch_client(monkeypatch)
+
+    def fake_run_turn(client: Any, model: str, session: dict, task: str | None,
+                      **kwargs: Any) -> Any:
+        # What agentknit.run_turn returns after an API error: no exception.
+        return types.SimpleNamespace(error="API error: upstream is down")
+
+    monkeypatch.setattr(appmod.agentknit, "run_turn", fake_run_turn)
+    monkeypatch.setattr(appmod, "_RUN_TURN_TAKES_SENDER", True)
+    app = AgentTUI(_make_schema(), non_interactive=True, session_dir=tmp_path)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        path = _socket_path(app)
+
+        async def _await_state(message_id: int, state: str) -> dict[str, Any]:
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + 5.0
+            reply: dict[str, Any] = {}
+            while loop.time() < deadline:
+                reply = _request(path, {"cmd": "result", "id": message_id})
+                if reply["state"] == state:
+                    break
+                await asyncio.sleep(0.02)
+            return reply
+
+        failed_id = _request(path, {"cmd": "send", "message": "say hello"})["id"]
+        assert (await _await_state(failed_id, "failed")) == {
+            "ok": True, "id": failed_id, "state": "failed",
+            "error": "API error: upstream is down"}
+        app.exit()
