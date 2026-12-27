@@ -1198,8 +1198,10 @@ def test_build_schema_from_argv_defaults(monkeypatch: pytest.MonkeyPatch) -> Non
     assert schema["keyring_username"] == "api_key"
     assert "HOME:" in kwargs["system_prompt_supplement"]
     assert kwargs["strict_cache_proof"] is True
-    # A spec that names no context window gets the TUI's default.
+    # A spec that names no context window gets the TUI's default, and
+    # compacts at 80% of it.
     assert schema["context_window"] == 400_000
+    assert schema["compaction_trigger_tokens"] == 320_000
 
 
 def test_build_schema_from_argv_keeps_the_spec_context_window(
@@ -1214,6 +1216,24 @@ def test_build_schema_from_argv_keeps_the_spec_context_window(
     monkeypatch.setattr(appmod, "load_specification", fake_load)
     schema, _ = appmod.build_schema_from_argv([])
     assert schema["context_window"] == 128_000
+    # The trigger follows the spec's own window: 80% of 128,000.
+    assert schema["compaction_trigger_tokens"] == 102_400
+
+
+def test_build_schema_from_argv_keeps_the_spec_compaction_trigger(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A spec's explicit compaction trigger is never overridden by the default."""
+    import agentknit_tui.app as appmod
+
+    def fake_load(model: str, endpoint: str) -> dict:
+        return {"model": model, "endpoint": endpoint,
+                "compaction_trigger_tokens": 50_000}
+
+    monkeypatch.setattr(appmod, "load_specification", fake_load)
+    schema, _ = appmod.build_schema_from_argv([])
+    assert schema["context_window"] == 400_000
+    assert schema["compaction_trigger_tokens"] == 50_000
 
 
 def test_build_schema_from_argv_uses_inference_db(monkeypatch: pytest.MonkeyPatch) -> None:

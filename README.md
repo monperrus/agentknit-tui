@@ -120,7 +120,9 @@ context, not the share of cached tokens. It is hidden until the first LLM
 call, after a compaction until the next call, and when the window is
 unknown. The window is the spec's `context_window` or
 `token_awareness_budget_tokens`; a spec that names neither gets a default
-of 400,000 tokens.
+of 400,000 tokens. Compaction starts at the spec's `compaction_trigger_tokens`;
+a spec that names none compacts at 80% of its context window (320,000 tokens
+for the default window).
 While a turn is running, the task the agent is working on appears below it,
 wrapped over two terminal-width lines so long prompts stay readable. The busy
 line above the prompt shows the total turn time, the current LLM request, and
