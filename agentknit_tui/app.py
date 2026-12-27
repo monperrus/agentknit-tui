@@ -769,6 +769,13 @@ class AgentTUI(App):
     cached_tokens: reactive[int] = reactive(0, layout=False)
     reasoning_tokens: reactive[int] = reactive(0, layout=False)
     compactions: reactive[int] = reactive(0, layout=False)
+    # Context fill: `context_tokens` is the prompt size of the last LLM call
+    # (the conversation as the model last saw it, cached or not); 0 while
+    # unknown (before the first call, after a compaction until the next
+    # call).  `context_max` is the window it is measured against, the
+    # session's token-awareness budget (0 when the engine reports none).
+    context_tokens: reactive[int] = reactive(0, layout=False)
+    context_max: reactive[int] = reactive(0, layout=False)
     # Prefix-cache warmth mirror: TTL (s) and seconds left until the cache
     # entry is expected to expire (negative → already expired).  `_warm`
     # stays None until the first cache proof; the 30 s ticker keeps the
@@ -869,6 +876,14 @@ class AgentTUI(App):
                 raise
             self._session = init_session(schema, **session_opts)
         self._model_name = self._session.get("model") or schema.get("model", "agent")
+        # The window the status bar measures the context against: the
+        # session's token-awareness budget (explicit → context_window →
+        # compaction trigger).  A `token_budget` event may correct it later.
+        # Set on mount: the reactive's watcher refreshes the status bar,
+        # which does not exist yet.
+        self._context_max = int(
+            self._session.get("token_awareness_budget_tokens")
+            or self._session.get("compaction_trigger_tokens") or 0)
         timing_sink = _TimingSink(
             self._session.get("durable_sink"), self._on_timing_record)
         # Raw model records bypass _journal in the default (non-durable-
@@ -912,6 +927,7 @@ class AgentTUI(App):
         self.sub_title = self._model_name
         self.model = self._model_name
         self.session_id = self._session.get("session_id", "…")
+        self.context_max = self._context_max
 
         log = self.query_one("#conversation", SelectableRichLog)
         log.write(self._header_block())
@@ -1135,6 +1151,11 @@ class AgentTUI(App):
                             ("reasoning", "reasoning_tokens")):
                 if k in data:
                     setattr(self, attr, int(data[k] or 0))
+            # Only a per-call `usage` event measures the context: its
+            # `prompt` is the size of one request.  `session_usage` sums
+            # every call of the session and says nothing about the window.
+            if et == "usage" and "prompt" in data:
+                self.context_tokens = int(data["prompt"] or 0)
             if data.get("cache_ttl") is not None:
                 self.cache_ttl = int(data["cache_ttl"])
             if data.get("cache_expires_in") is not None:
@@ -1145,6 +1166,9 @@ class AgentTUI(App):
         # the status bar can show how many times the window was recycled.
         if et == "compaction":
             self.compactions += 1
+            # The history shrank to a summary; its new size is unknown
+            # until the next LLM call reports it.
+            self.context_tokens = 0
             if fmt:
                 log.write(self._ansi(fmt))
             else:
@@ -1154,8 +1178,11 @@ class AgentTUI(App):
             return
 
         # The remaining token budget is for the model, not the human: never
-        # echo it.
+        # echo it.  Its denominator is the context window, which the status
+        # bar measures the context against.
         if et == "token_budget":
+            if data.get("budget"):
+                self.context_max = int(data["budget"])
             return
 
         # The startup awareness checklist ("👤 user awareness: ✅ …") frames
@@ -1477,7 +1504,9 @@ class AgentTUI(App):
         if lowered == "/reset-context":
             # Route to the registry's real /clear handler, which resets the
             # session message history (keeping the system prompt) and the
-            # usage/compaction counters — then refresh the log too.
+            # usage/compaction counters — then refresh the log too.  The
+            # context is empty again, so its measured size is too.
+            self.context_tokens = 0
             text = "/clear"
 
         # Slash command? agentknit's registry prints to stdout; capture it.
@@ -1732,6 +1761,7 @@ class AgentTUI(App):
         self.cached_tokens = 0
         self.reasoning_tokens = 0
         self.compactions = 0
+        self.context_tokens = 0
 
     # ── status bar / watchers ─────────────────────────────────────────────────
 
@@ -1822,8 +1852,10 @@ class AgentTUI(App):
         parts.append(Text(" - ", style="dim"))
         parts.append(Text(f"{total:,} tokens", style="cyan"))
         if self.cached_tokens:
-            pct = self.cached_tokens / total * 100 if total else 0
-            parts.append(Text(f" ({self.cached_tokens:,} cached, {pct:.1f}%)", style="cyan"))
+            parts.append(Text(f" ({self.cached_tokens:,} cached)", style="cyan"))
+        if self.context_tokens and self.context_max:
+            pct = min(self.context_tokens / self.context_max * 100, 100.0)
+            parts.append(Text(f" · {pct:.0f}% of context", style="cyan"))
         if self.reasoning_tokens:
             parts.append(Text(f" ({self.reasoning_tokens:,} reasoning)", style="cyan"))
         if self.compactions:
@@ -1901,6 +1933,12 @@ class AgentTUI(App):
         self._refresh_status()
 
     def watch_compactions(self, value: int) -> None:
+        self._refresh_status()
+
+    def watch_context_tokens(self, value: int) -> None:
+        self._refresh_status()
+
+    def watch_context_max(self, value: int) -> None:
         self._refresh_status()
 
     def watch_cache_expires_in(self, value: float) -> None:

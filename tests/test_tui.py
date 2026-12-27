@@ -399,6 +399,116 @@ async def test_usage_goes_to_status_bar_not_log(
         app.exit()
 
 
+def _status_plain(app: object) -> str:
+    status = app.query_one("#status", type(app).StatusBar)
+    content = status.content
+    return content.plain if hasattr(content, "plain") else str(content)
+
+
+@pytest.mark.asyncio
+async def test_status_bar_context_percentage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The percentage is the context fill: last call's prompt over the window.
+
+    Known positive: 1,500 prompt tokens of a 100,000 window read ``2%``.
+    Known negative: the session's cumulative ``session_usage`` (three calls
+    of 1,500) must not move it.  Boundary: before any call there is no
+    percentage at all.
+    """
+    from agentknit_tui.app import AgentTUI, _QueuedEvent
+
+    _patch_no_network(monkeypatch, final_text="done")
+    app = AgentTUI(_make_schema(), non_interactive=True)
+
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        assert app.context_max == 100_000
+        assert "% of context" not in _status_plain(app)
+        app._event_q.put(_QueuedEvent("usage", {
+            "prompt": 1500, "completion": 300, "total": 1800, "cached": 0,
+        }))
+        app._event_q.put(_QueuedEvent("session_usage", {
+            "prompt": 4500, "completion": 900, "cached": 2400,
+        }))
+        app._event_q.put(None)
+        await _wait_for_log(
+            app, lambda t: "% of context" in _status_plain(app))
+        status = _status_plain(app)
+        assert "2% of context" in status
+        assert "5,400 tokens" in status  # the cumulative total stays
+        assert "2,400 cached" in status
+        assert "%" not in status.replace("2% of context", "")
+        app.exit()
+
+
+@pytest.mark.asyncio
+async def test_status_bar_context_percentage_without_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without a known window the status bar shows no percentage."""
+    from agentknit_tui.app import AgentTUI, _QueuedEvent
+
+    _patch_no_network(monkeypatch, final_text="done")
+    app = AgentTUI(_make_schema(), non_interactive=True)
+
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        app.context_max = 0
+        app._event_q.put(_QueuedEvent("usage", {"prompt": 1500, "completion": 300}))
+        app._event_q.put(None)
+        await _wait_for_log(app, lambda t: "1,800 tokens" in _status_plain(app))
+        assert "% of context" not in _status_plain(app)
+        app.exit()
+
+
+@pytest.mark.asyncio
+async def test_status_bar_context_percentage_after_compaction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A compaction shrinks the context to an unknown size: no stale fill."""
+    from agentknit_tui.app import AgentTUI, _QueuedEvent
+
+    _patch_no_network(monkeypatch, final_text="done")
+    app = AgentTUI(_make_schema(), non_interactive=True)
+
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        app._event_q.put(_QueuedEvent("usage", {"prompt": 90_000, "completion": 10}))
+        app._event_q.put(None)
+        await _wait_for_log(app, lambda t: "90% of context" in _status_plain(app))
+        app._event_q.put(_QueuedEvent("compaction", {}))
+        app._event_q.put(None)
+        await _wait_for_log(app, lambda t: "% of context" not in _status_plain(app))
+        app._event_q.put(_QueuedEvent("usage", {"prompt": 20_000, "completion": 10}))
+        app._event_q.put(None)
+        await _wait_for_log(app, lambda t: "20% of context" in _status_plain(app))
+        app.exit()
+
+
+@pytest.mark.asyncio
+async def test_status_bar_context_percentage_token_budget_event(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A ``token_budget`` event supplies the window when the session has none."""
+    from agentknit_tui.app import AgentTUI, _QueuedEvent
+
+    _patch_no_network(monkeypatch, final_text="done")
+    app = AgentTUI(_make_schema(), non_interactive=True)
+
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        app.context_max = 0
+        app._event_q.put(_QueuedEvent("usage", {"prompt": 1500, "completion": 300}))
+        app._event_q.put(_QueuedEvent("token_budget", {
+            "used": 1800, "budget": 50_000, "remaining": 48_200,
+        }))
+        app._event_q.put(None)
+        await _wait_for_log(app, lambda t: "3% of context" in _status_plain(app))
+        assert "tokens remaining" not in _log_text(app)
+        app.exit()
+
+
 @pytest.mark.asyncio
 async def test_compaction_count_in_status_bar(
     monkeypatch: pytest.MonkeyPatch,

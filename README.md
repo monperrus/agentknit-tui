@@ -112,7 +112,13 @@ still reports the session's full totals.
 ### Status bar
 
 The line under the prompt always shows the model, working directory, and
-total tokens in the format `<model> - <working directory> - <tokens>`.
+total tokens in the format `<model> - <working directory> - <tokens>`,
+followed by the number of cached tokens and the context fill: the size of
+the context as the model last saw it, as a percentage of the context window
+(``2% of context``). The percentage is the context used over the maximum
+context, not the share of cached tokens. It is hidden until the first LLM
+call, after a compaction until the next call, and when the window is
+unknown.
 While a turn is running, the task the agent is working on appears below it,
 wrapped over two terminal-width lines so long prompts stay readable. The busy
 line above the prompt shows the total turn time, the current LLM request, and
