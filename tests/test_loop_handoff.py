@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pytest
-
 from test_tui import _log_text, _make_schema, _patch_no_network, _wait_for_log
 
 
@@ -21,5 +20,6 @@ async def test_loop_error_and_restart_are_shown(monkeypatch: pytest.MonkeyPatch)
             app._event_q.put(_QueuedEvent(kind, {"fmt": f"\033[1m{text}\033[0m"}))
         await _wait_for_log(app, lambda t: "context cleared" in t)
         shown = _log_text(app)
-        assert shown.index("⛔ Loop detected") < shown.index("asking") < shown.index("context cleared")
+        order = [shown.index(t) for t in ("⛔ Loop detected", "asking", "context cleared")]
+        assert order == sorted(order)
         app.exit()
