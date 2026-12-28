@@ -388,7 +388,7 @@ async def test_control_message_reports_an_engine_handled_error_as_failed(
     turn that produced no reply.
     """
     import agentknit_tui.app as appmod
-    from agentknit_tui.app import AgentTUI, _QueuedEvent
+    from agentknit_tui.app import AgentTUI
 
     _require_protocol_v1()
     _bindable_dir(tmp_path)
