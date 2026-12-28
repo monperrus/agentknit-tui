@@ -164,17 +164,17 @@ _REPLAY_TAIL_MSG = "… earlier history in session log"
 
 # The context window the TUI assumes when the model spec names none: the
 # budget the model is told about, and the denominator of the status bar's
-# context fill.  agentknit's own fallback is its compaction trigger
-# (100,000 tokens), which is a conservative floor for unknown endpoints,
-# not a window.  A spec's `context_window` or `token_awareness_budget_tokens`
-# wins over this.
+# context fill.  agentknit applies the same default (its
+# DEFAULT_CONTEXT_WINDOW); the TUI sets it itself so the schema it hands over
+# is complete whatever agentknit version is installed.  A spec's
+# `context_window` or `token_awareness_budget_tokens` wins over this.
 _DEFAULT_CONTEXT_WINDOW = 400_000
 
 # Where compaction starts when the spec names no `compaction_trigger_tokens`:
-# this share of the context window.  agentknit's own fallback is a fixed
-# 100,000 tokens, a conservative floor for unknown endpoints that would
-# compact a 400,000 window at a quarter full.  A spec's explicit
-# `compaction_trigger_tokens` wins.
+# this share of the context window.  agentknit applies the same rule (its
+# DEFAULT_COMPACTION_TRIGGER_SHARE); the TUI sets it itself for the same
+# reason as the window above.  A spec's explicit `compaction_trigger_tokens`
+# wins.
 _DEFAULT_COMPACTION_TRIGGER_SHARE = 0.80
 
 # Executable names that take the model as a positional argument, so the
