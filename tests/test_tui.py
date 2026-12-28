@@ -118,6 +118,7 @@ async def _wait_for_log(
         if predicate(_log_text(app)):
             return
         await asyncio.sleep(interval)
+    raise AssertionError(f"not seen within {timeout}s; the log shows:\n{_log_text(app)}")
 
 
 @pytest.mark.asyncio
@@ -419,7 +420,7 @@ async def test_status_bar_context_percentage(
     from agentknit_tui.app import AgentTUI, _QueuedEvent
 
     _patch_no_network(monkeypatch, final_text="done")
-    app = AgentTUI(_make_schema(), non_interactive=True)
+    app = AgentTUI({**_make_schema(), "context_window": 100_000}, non_interactive=True)
 
     async with app.run_test(size=(100, 30)) as pilot:
         await pilot.pause()
@@ -470,7 +471,7 @@ async def test_status_bar_context_percentage_after_compaction(
     from agentknit_tui.app import AgentTUI, _QueuedEvent
 
     _patch_no_network(monkeypatch, final_text="done")
-    app = AgentTUI(_make_schema(), non_interactive=True)
+    app = AgentTUI({**_make_schema(), "context_window": 100_000}, non_interactive=True)
 
     async with app.run_test(size=(100, 30)) as pilot:
         await pilot.pause()
